@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.AndroidGuardian" parent="android:Theme.Material.NoActionBar" />
+</resources>

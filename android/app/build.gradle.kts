@@ -1,0 +1,128 @@
+import java.io.File
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+fun resolveMatchingNdkVersion(): String {
+    val envNdk = System.getenv("ANDROID_NDK_HOME")?.trim().orEmpty()
+    if (envNdk.isNotEmpty()) {
+        val dir = File(envNdk)
+        if (dir.isDirectory) return dir.name
+    }
+    val sdkRoot = System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }
+        ?: System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }
+        ?: "${System.getProperty("user.home")}\\AppData\\Local\\Android\\Sdk"
+    val ndkParent = File(sdkRoot, "ndk")
+    if (ndkParent.isDirectory) {
+        val installed = ndkParent.listFiles()?.filter { it.isDirectory }?.map { it.name }?.sorted()
+        if (!installed.isNullOrEmpty()) return installed.last()
+    }
+    // TODO: Pin exact installed NDK folder name once Android SDK/NDK is installed locally.
+    return "27.2.12479018"
+}
+
+val resolvedNdkVersion = resolveMatchingNdkVersion()
+
+android {
+    namespace = "com.androidguardian"
+    compileSdk = 36
+    ndkVersion = resolvedNdkVersion
+
+    defaultConfig {
+        applicationId = "com.androidguardian"
+        minSdk = 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+
+    androidResources {
+        noCompress += listOf("ogg", "onnx")
+    }
+}
+
+tasks.register("verifyNdkMatch") {
+    group = "verification"
+    description = "Prints resolved Gradle ndkVersion vs ANDROID_NDK_HOME for cargo-ndk parity."
+    doLast {
+        val envNdk = System.getenv("ANDROID_NDK_HOME") ?: "<unset>"
+        println("Gradle ndkVersion   = $resolvedNdkVersion")
+        println("ANDROID_NDK_HOME    = $envNdk")
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.ui)
+    implementation(libs.androidx.ui.graphics)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.navigation.compose)
+
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.okhttp)
+    implementation(libs.mlkit.language.id)
+    implementation(libs.mlkit.translate)
+    implementation(libs.media3.exoplayer)
+
+    // UniFFI Kotlin runtime dependency (JNA AAR)
+    implementation("${libs.jna.get()}@aar")
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
+    debugImplementation(libs.androidx.ui.tooling)
+    debugImplementation(libs.androidx.ui.test.manifest)
+}
