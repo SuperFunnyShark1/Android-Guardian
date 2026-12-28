@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "package_name": "com.instagram.android",
+  "notes": "Editable selectors for Instagram Reels detection. Verify live view IDs on a physical Galaxy S25 FE.",
+  "reels_container_view_ids": [
+    "com.instagram.android:id/clips_viewer_view_pager",
+    "com.instagram.android:id/clips_viewer_root",
+    "com.instagram.android:id/reels_viewer_root"
+  ],
+  "reel_item_view_ids": [
+    "com.instagram.android:id/clips_media_component",
+    "com.instagram.android:id/clips_video_container",
+    "com.instagram.android:id/clips_caption_container"
+  ],
+  "author_view_ids": [
+    "com.instagram.android:id/clips_author_username",
+    "com.instagram.android:id/row_feed_photo_profile_name"
+  ],
+  "scroll_debounce_ms": 300
+}
