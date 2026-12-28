@@ -48,8 +48,8 @@ Last updated: 2026-12-28
 | Subtask 3 — Copy Portable Assets & `sync_assets.ps1` | DONE | Copied `challenges.json`, `audio_manifest.json`, `rules.toml`, `tokenizer.json`, adapted `bundle.json` (`mlkit`), `reels_selectors.json`. `sync_assets.ps1` ran: **398/398 audio OGG verified, 2/2 ONNX models verified** (`thumbnail_cnn.onnx`, `text_encoder.onnx`) into gitignored dirs. |
 | Subtask 4 — Android Project Scaffold & Bindings | DONE (Gradle/NDK build BLOCKED) | Created Gradle Kotlin DSL project (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 28`), `libs.versions.toml`, dynamic `ndkVersion` + `verifyNdkMatch`, `proguard-rules.pro`, `scripts/build_rust_android.ps1`, and generated real UniFFI Kotlin bindings (`guardian_bridge.kt`, 74,784 B). `cargo ndk` & `gradlew assembleDebug` are **BLOCKED** until Android SDK/NDK is installed. |
 | Phase A — Hardened Core Verification | DONE | `cargo test --workspace -q`: **48 passed, 0 failed** (42 unit + 6 Android-contract integration tests). |
-| Phase B — Emulator Smoke Test | IN_PROGRESS (SDK missing) | Next atomic step |
-| Phase C — Jetpack Compose UI | PENDING | |
+| Phase B — Emulator Smoke Test | BLOCKED | Added `GuardianBridgeInstrumentedTest.kt` ready for `Galaxy_S25_FE_API36`; execution blocked because `C:\Users\max\AppData\Local\Android\Sdk` is empty (`adb`/`emulator`/NDK/API 36 image not installed). |
+| Phase C — Jetpack Compose UI | IN_PROGRESS | Next atomic step |
 | Phase D — Background Guards & ML Kit | PENDING | |
 | Phase E — Simulation Script & Bloat Audit | PENDING | |
 | Phase F — Extra Android Challenges | PENDING | Optional after A–E |
