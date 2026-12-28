@@ -1,0 +1,25 @@
+[package]
+name = "guardian_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["sqlite-cache"]
+sqlite-cache = ["dep:rusqlite"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+chrono.workspace = true
+emojis.workspace = true
+regex.workspace = true
+rusqlite = { workspace = true, optional = true }
+strsim.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+unicode-normalization.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "guardian_bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+name = "guardian_bridge"
+
+[features]
+default = ["sqlite-cache"]
+sqlite-cache = ["guardian_core/sqlite-cache"]
+
+[dependencies]
+guardian_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uniffi.workspace = true
+hex.workspace = true

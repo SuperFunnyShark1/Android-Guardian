@@ -44,8 +44,8 @@ Last updated: 2026-12-28
 | Subtask | Status | Notes |
 |---|---|---|
 | Subtask 1 — Repo Hygiene & `PROGRESS.md` | DONE | `.gitignore` updated for Rust + Android + ML/audio/secrets; env & source paths recorded |
-| Subtask 2 — Rust Workspace + UniFFI | PENDING | Next atomic step |
-| Subtask 3 — Copy Portable Assets & `sync_assets.ps1` | PENDING | |
+| Subtask 2 — Rust Workspace + UniFFI | DONE | `rust/guardian_core`, `rust/guardian_bridge`, `rust/uniffi-bindgen` (`uniffi = "0.28"`). `cargo test --workspace -q`: **42 passed, 0 failed**. Zero Steam/Opus-MT/lingua/WinHTTP/Named-Pipe deps. |
+| Subtask 3 — Copy Portable Assets & `sync_assets.ps1` | IN_PROGRESS | Next atomic step |
 | Subtask 4 — Android Project Scaffold & Bindings | PENDING | Gradle/NDK/APK builds will be marked BLOCKED until Android SDK/NDK installed |
 | Phase A — Hardened Core Verification | PENDING | |
 | Phase B — Emulator Smoke Test | BLOCKED | Needs Android SDK, `platform-tools`, `emulator`, API 36 image, AVD `Galaxy_S25_FE_API36` |
