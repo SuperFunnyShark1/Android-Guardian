@@ -2,6 +2,9 @@ package com.androidguardian.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import com.androidguardian.challenge.ExternalProof
+import com.androidguardian.challenge.HmacStubExternalProofVerifier
+import com.androidguardian.challenge.ProofVerificationResult
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +20,7 @@ import uniffi.guardian_bridge.challengeDevSkipEnabled
 import uniffi.guardian_bridge.challengeInactivityTimeoutSecs
 import uniffi.guardian_bridge.challengeStartSessionJson
 import uniffi.guardian_bridge.extractYtVideoId
+import uniffi.guardian_bridge.hmacGenerateKeyHex
 import uniffi.guardian_bridge.normalizeDomainStr
 import uniffi.guardian_bridge.verifySpokenQuoteJson
 import uniffi.guardian_bridge.ytBudgetActivateOverride
@@ -64,6 +68,31 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    private val externalProofKeyHex: String by lazy {
+        runCatching { hmacGenerateKeyHex() }.getOrDefault("00112233445566778899aabbccddeeff")
+    }
+    private val externalProofVerifier: HmacStubExternalProofVerifier by lazy {
+        HmacStubExternalProofVerifier(externalProofKeyHex)
+    }
+
+    fun issueStubExternalProof(nonce: String = "demo1234"): String =
+        externalProofVerifier.issueTestProof(nonce)
+
+    fun verifyExternalProof(rawPayload: String, isNfc: Boolean): ProofVerificationResult {
+        val proof = if (isNfc) {
+            ExternalProof.NfcTagProof(tagUidHex = "04AABBCC", payload = rawPayload)
+        } else {
+            ExternalProof.QrPayloadProof(rawPayload = rawPayload)
+        }
+        val res = externalProofVerifier.verify(proof)
+        _bannerMessage.value = if (res.accepted) {
+            "External proof accepted (${res.source})."
+        } else {
+            "External proof rejected: ${res.reason}"
+        }
+        return res
+    }
 
     val devSkipEnabled: Boolean = runCatching { challengeDevSkipEnabled() }.getOrDefault(false)
     val inactivityTimeoutSecs: Long =

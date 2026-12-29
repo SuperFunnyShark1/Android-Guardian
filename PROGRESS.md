@@ -52,29 +52,32 @@ Last updated: 2026-12-28
 | Phase C — Jetpack Compose UI | DONE (build/screenshot BLOCKED on SDK) | Dark theme + Serious Serif quote typography, HMAC-sealed `GuardianStateStore`, `GuardianViewModel`, all 5 screens (`DashboardScreen`, `BlocklistScreen`, `ChallengeRunnerScreen` with ExoPlayer + no-paste toolbar + SpeechRecognizer offline preference, `YoutubeReelsScreen`, `OnboardingScreen`), and `MainActivity`. |
 | Phase D — Background Guards & ML Kit | DONE | Added scoped `accessibility_service_config.xml`, `ReelsScrollTracker` + `GuardianAccessibilityService`, `GuardianNotificationListenerService` + `YouTubeMediaTracker`, `InnerTubeClient`, `MlKitCatGuardPipeline` + **Step 4 ONNX Runtime Mobile (`onnxruntime-android:1.20.0`)** + 7-day SQLite verdict cache (`CatGuardVerdictCache.kt`) + lazy `OnnxCatGuardClassifier.kt` (`Dispatchers.Default`, 2 intra-op / 1 inter-op threads, `unload()` on `onTrimMemory`, fail-safe ALLOW). Instrumented `OnnxCatGuardInstrumentedTest` **PASSED (5/5 total)**: real inference on `text_encoder.onnx` + `thumbnail_cnn.onnx` returned `block=false p=0.0470 (textLogit=-3.269, visLogit=-0.542)`, missing model triggered `OnnxFailSafeAllow`. Post-ORT `sim_test.ps1`: **APK `293.78 MB` (`308,054,065 B`)**, **idle PSS `109.31 MB` (`111,932 KB`)**, zero FATAL/ANR, bloat audit PASS. |
 | Phase E — Simulation Script & Bloat Audit | DONE | `scripts/sim_test.ps1` passed on `Galaxy_S25_FE_API36`: `PAGE_SIZE=4096`, `APK_SIZE=257.38 MB`, idle `TOTAL PSS: 113,428 KB (110.77 MB)`, zero app wake locks, zero FATAL/ANR, bloat audit PASS, `arm64-v8a` & `x86_64` ELF `LOAD` alignment `0x4000` (16 KB). `cargo test --workspace -q`: **48 passed, 0 failed**. |
-| Phase F — Extra Android Challenges | DEFERRED | Optional after A–E emulator runs are unblocked |
+| Phase F — Extra Android Challenges | DONE | Added **Cloze/recall quote mode** (`ClozeChallengeHelper.kt` + JVM test + toggle in `ChallengeRunnerScreen`), **`TYPE_STEP_COUNTER` step-gate** (`StepGateManager.kt` + `ACTIVITY_RECOGNITION` + graceful fallback when sensor absent or no events within 3 s), **NFC/QR unlock stub** (`ExternalProofVerifier.kt` + `HmacStubExternalProofVerifier` + JVM test + UI hook), and **opt-in Device Admin uninstall-friction toggle** (`GuardianDeviceAdminReceiver.kt`, `device_admin_policies.xml`, kept **OFF by default** in `OnboardingScreen`). |
 
-## Final Summary (Current Host Session)
+## Final Summary (Emulator Verified — Ready for Physical Galaxy S25 FE)
 - **What passed & is committed on `main`:**
   - Repo hygiene (`.gitignore`), `PROGRESS.md`, and strictly read-only boundary on `Desktop Guardian`
   - Modular Rust workspace (`rust/guardian_core`, `rust/guardian_bridge`, `rust/uniffi-bindgen`) with `uniffi = "0.28"`
-  - Real UniFFI Kotlin bindings generated (`android/app/src/main/java/uniffi/guardian_bridge/guardian_bridge.kt`, 74,784 B)
-  - **`cargo test --workspace -q`: 48 passed, 0 failed** (42 unit tests + 6 Android-contract integration tests)
-  - Portable assets copied (`challenges.json`, `audio_manifest.json`, `rules.toml`, `tokenizer.json`, adapted `bundle.json` with `mlkit`, `reels_selectors.json`)
-  - `scripts/sync_assets.ps1` verified **398/398 audio OGG clips (55.06 MB)** and **2/2 local ONNX models** (`text_encoder.onnx` 86.80 MB, `thumbnail_cnn.onnx` 6.06 MB) into gitignored dirs
-  - Complete Gradle Kotlin DSL Android scaffold (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 28`, dynamic `ndkVersion` + `verifyNdkMatch`, R8/ProGuard rules)
-  - Full dark-mode Jetpack Compose UI (Overview, Blocklist, Challenge Runner with Serious Serif + ExoPlayer + no-paste toolbar + offline-preferred `SpeechRecognizer`, YT/Reels, Onboarding/Setup)
-  - Scoped background guards (`accessibility_service_config.xml`, `GuardianAccessibilityService`, `ReelsScrollTracker`, `GuardianNotificationListenerService`, `YouTubeMediaTracker`), `InnerTubeClient`, `MlKitCatGuardPipeline`, JVM tests (`ReelsScrollTrackerTest`, `InnerTubeParserTest`), instrumented test (`GuardianBridgeInstrumentedTest`), `scripts/build_rust_android.ps1`, and `scripts/sim_test.ps1`
-- **APK size & idle PSS:** Not yet measured — `C:\Users\max\AppData\Local\Android\Sdk` is empty (no NDK, `adb`, `emulator`, or `Galaxy_S25_FE_API36` AVD installed).
-- **Known gaps / unblocked next steps once Android SDK/NDK/AVD are installed:**
-  1. Open Android Studio SDK Manager -> install `platform-tools`, `platforms;android-36`, `build-tools`, `ndk;27.2.12479018` (or latest), `emulator`, and create AVD `Galaxy_S25_FE_API36`.
-  2. Run `powershell -ExecutionPolicy Bypass -File scripts/build_rust_android.ps1` (builds `arm64-v8a` + `x86_64` `.so` with 16 KB alignment & checks `llvm-readelf`).
-  3. Run `gradle` / Android Studio `assembleDebug`, `testDebugUnitTest`, and `connectedDebugAndroidTest` (no `gradlew.bat` wrapper checked in yet; generate via `gradle wrapper` or Android Studio).
-  4. Run `powershell -ExecutionPolicy Bypass -File scripts/sim_test.ps1` to capture real APK size, `PAGE_SIZE`, idle PSS MB, wake-lock check, and logcat audit.
-  5. Optional Phase F (Cloze recall, `TYPE_STEP_COUNTER` step-gate, NFC/QR `ExternalProofVerifier`, opt-in Device Admin) and plugging ONNX Runtime Mobile into `VideoClassifier` using the verified local `.onnx` models.
-- **Physical Galaxy S25 FE checklist (DEFERRED):**
+  - `cargo ndk` built `arm64-v8a` (`4.31 MB`, `4,514,616 B`) & `x86_64` (`4.53 MB`, `4,745,072 B`) `.so` libraries using NDK `29.0.14033849`; `llvm-readelf -lW` confirmed all `LOAD` segments aligned to `0x4000` (16 KB)
+  - Fixed UniFFI `GuardianBridgeError` field collision (`message` -> `reason`), rebuilt host DLL & regenerated `guardian_bridge.kt`
+  - Gradle `9.1.0` wrapper (`android/gradlew`, `android/gradlew.bat`, `android/gradle/wrapper/`) supporting Android Studio JBR 25; `verifyNdkMatch` resolved `29.0.14033849` matching `ANDROID_NDK_HOME`
+  - Fixed `ReelsScrollTracker` debounce ordering (`lastScrollAtMs` updated only after duplicate check)
+  - **`cargo test --workspace -q`: 48 passed, 0 failed** (42 unit + 6 integration tests)
+  - **`assembleDebug` + `testDebugUnitTest`: PASS** (incl. `ReelsScrollTrackerTest`, `InnerTubeParserTest`, `ClozeChallengeHelperTest`, `ExternalProofVerifierTest`)
+  - **`connectedDebugAndroidTest` on `Galaxy_S25_FE_API36` (API 36): 5/5 PASSED** (`GuardianBridgeInstrumentedTest` + `OnnxCatGuardInstrumentedTest`)
+  - **ONNX Runtime Mobile (`onnxruntime-android:1.20.0`)** + 7-day SQLite verdict cache (`CatGuardVerdictCache.kt`) + lazy `OnnxCatGuardClassifier.kt` (`Dispatchers.Default`, 2 intra-op / 1 inter-op threads, `unload()` on `onTrimMemory`, fail-safe ALLOW). Live emulator inference on `text_encoder.onnx` (86.80 MB) + `thumbnail_cnn.onnx` (6.06 MB) returned `block=false p=0.0470 (textLogit=-3.269, visLogit=-0.542)`.
+  - **Phase F extras:** Cloze/recall mode, `TYPE_STEP_COUNTER` step-gate with graceful fallback, NFC/QR `ExternalProofVerifier` stub, and opt-in Device Admin uninstall-friction toggle (**OFF by default**).
+- **Measured Emulator Metrics (`Galaxy_S25_FE_API36`, `scripts/sim_test.ps1`):**
+  | Stage | APK Size | `PAGE_SIZE` | Idle PSS | Wake Locks | Logcat | Bloat Audit |
+  |---|---|---|---|---|---|---|
+  | Step 3 (pre-ORT) | `257.38 MB` (`269,884,013 B`) | `4096` | `110.77 MB` (`113,428 KB`) | System only (none app-held) | ZERO FATAL/ANR | PASS |
+  | Step 4 (with ORT 1.20.0) | `293.78 MB` (`308,054,065 B`) | `4096` | `109.31 MB` (`111,932 KB`) | System only (none app-held) | ZERO FATAL/ANR | PASS |
+  | Step 5 (final + Phase F) | `294.55 MB` (`308,859,101 B`) | `4096` | `109.58 MB` (`112,208 KB`) | System only (none app-held) | ZERO FATAL/ANR | PASS |
+- **UI Layout Sanity (`uiautomator dump`):** Verified `Overview`, `Blocklist`, `Challenge`, `YT/Reels`, `Setup` tabs, protection status card, YouTube 40m/6h budget card, 1-video override input, blocked apps summary, Reels counter, and CleanBrowsing Private DNS helper render cleanly.
+- **Physical Galaxy S25 FE Checklist (DEFERRED):**
   - Developer Options -> USB Debugging
   - One UI battery sleep / "Never auto sleeping apps"
-  - `arm64-v8a` live test & 16 KB runtime check
+  - `arm64-v8a` live test & 16 KB page-size runtime check (also test `google_apis_playstore_ps16k/x86_64` AVD if desired)
   - Offline `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) accuracy
   - Live Instagram Reels view IDs vs `android/app/src/main/assets/reels_selectors.json`
+  - Physical `TYPE_STEP_COUNTER` hardware verification and NFC tag / QR camera reader integration for `ExternalProofVerifier`

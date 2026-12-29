@@ -135,7 +135,11 @@ class MainActivity : ComponentActivity() {
                                 onSubmitSpoken = { t, d -> viewModel.submitSpokenTranscript(t, d) },
                                 onSkipMicOnce = { viewModel.skipMicOnce() },
                                 onDevSkip = { viewModel.devSkipStep() },
-                                onCancel = { viewModel.cancelChallenge() }
+                                onCancel = { viewModel.cancelChallenge() },
+                                onVerifyExternalProof = { payload, isNfc ->
+                                    viewModel.verifyExternalProof(payload, isNfc).accepted
+                                },
+                                onIssueStubProof = { viewModel.issueStubExternalProof() }
                             )
                             3 -> YoutubeReelsScreen(
                                 state = state,

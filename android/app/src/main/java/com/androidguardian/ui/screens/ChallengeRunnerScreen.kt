@@ -1,8 +1,10 @@
 package com.androidguardian.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -25,7 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +43,8 @@ import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
+import com.androidguardian.challenge.ClozeChallengeHelper
+import com.androidguardian.challenge.StepGateManager
 import com.androidguardian.ui.ActiveChallengeState
 import com.androidguardian.ui.theme.AccentAmber
 import com.androidguardian.ui.theme.AccentEmerald
@@ -68,13 +75,31 @@ fun ChallengeRunnerScreen(
     onSubmitSpoken: (String, Long) -> Unit,
     onSkipMicOnce: () -> Unit,
     onDevSkip: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onVerifyExternalProof: (String, Boolean) -> Boolean = { _, _ -> false },
+    onIssueStubProof: () -> String = { "" }
 ) {
     val context = LocalContext.current
     var typedInput by remember(challenge?.sessionId, challenge?.currentQuoteIndex, challenge?.currentStepName) {
         mutableStateOf("")
     }
+    var clozeMode by remember(challenge?.sessionId, challenge?.currentQuoteIndex) { mutableStateOf(false) }
+    val clozeAnswers = remember(challenge?.sessionId, challenge?.currentQuoteIndex) { mutableStateMapOf<Int, String>() }
+    var clozeFeedback by remember(challenge?.sessionId, challenge?.currentQuoteIndex) { mutableStateOf<String?>(null) }
+    var proofInput by remember { mutableStateOf("") }
+    var proofFeedback by remember { mutableStateOf<String?>(null) }
     var speechStartMs by remember { mutableStateOf(0L) }
+
+    val stepGateManager = remember { StepGateManager(context) }
+    val stepGateState by stepGateManager.state.collectAsState()
+    val activityPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        stepGateManager.start()
+    }
+    DisposableEffect(Unit) {
+        onDispose { stepGateManager.stop() }
+    }
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -172,25 +197,75 @@ fun ChallengeRunnerScreen(
             }
         }
 
-        // Step input (typing segment disables copy/paste toolbar)
+        // Step input (typing segment / Cloze recall mode)
         val isSpeakStep = challenge.currentStepName.contains("speak", ignoreCase = true)
         if (!isSpeakStep) {
-            CompositionLocalProvider(LocalTextToolbar provides NoOpTextToolbar) {
-                OutlinedTextField(
-                    value = typedInput,
-                    onValueChange = { typedInput = it },
-                    textStyle = QuoteInputStyle,
-                    label = { Text("Type current segment (copy/paste disabled)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 3
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !clozeMode,
+                    onClick = { clozeMode = false },
+                    label = { Text("Exact Typing") }
+                )
+                FilterChip(
+                    selected = clozeMode,
+                    onClick = { clozeMode = true },
+                    label = { Text("Cloze Recall") }
                 )
             }
-            Button(
-                onClick = { onSubmitTyped(typedInput) },
-                enabled = typedInput.isNotBlank(),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Verify Segment")
+
+            if (clozeMode) {
+                val puzzle = remember(challenge.quoteText) { ClozeChallengeHelper.buildPuzzle(challenge.quoteText) }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(puzzle.maskedText, style = QuoteInputStyle)
+                        puzzle.blanks.forEach { blank ->
+                            OutlinedTextField(
+                                value = clozeAnswers[blank.index].orEmpty(),
+                                onValueChange = { clozeAnswers[blank.index] = it },
+                                label = { Text("Blank [${blank.index}]") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val res = ClozeChallengeHelper.verify(puzzle, clozeAnswers)
+                                clozeFeedback = if (res.passed) {
+                                    "All ${res.totalBlanks} blanks matched! Switch to Exact Typing to advance."
+                                } else {
+                                    "Matched ${res.matchedCount}/${res.totalBlanks}. Recheck blanks: ${res.wrongIndices.joinToString(", ")}"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Check Cloze Recall")
+                        }
+                        clozeFeedback?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = AccentEmerald)
+                        }
+                    }
+                }
+            } else {
+                CompositionLocalProvider(LocalTextToolbar provides NoOpTextToolbar) {
+                    OutlinedTextField(
+                        value = typedInput,
+                        onValueChange = { typedInput = it },
+                        textStyle = QuoteInputStyle,
+                        label = { Text("Type current segment (copy/paste disabled)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3
+                    )
+                }
+                Button(
+                    onClick = { onSubmitTyped(typedInput) },
+                    enabled = typedInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Verify Segment")
+                }
             }
         } else {
             Button(
@@ -245,6 +320,83 @@ fun ChallengeRunnerScreen(
         if (devSkipEnabled) {
             OutlinedButton(onClick = onDevSkip, modifier = Modifier.fillMaxWidth()) {
                 Text("DEV SKIP STEP (Remove before release)")
+            }
+        }
+
+        // Phase F: TYPE_STEP_COUNTER step-gate with graceful fallback
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Physical Step-Gate (Optional)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    stepGateState.statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (stepGateState.goalReached) AccentEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !stepGateManager.hasActivityRecognitionPermission()) {
+                            activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                        } else {
+                            stepGateManager.start()
+                        }
+                    }) {
+                        Text(if (stepGateState.active) "Restart Steps" else "Start Step-Gate")
+                    }
+                    if (stepGateState.active) {
+                        OutlinedButton(onClick = { stepGateManager.stop() }) {
+                            Text("Stop")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase F: NFC / QR unlock stub hooked into ExternalProofVerifier
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("External Proof (NFC / QR Stub)", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = proofInput,
+                    onValueChange = { proofInput = it },
+                    label = { Text("guardian-proof:v1:<nonce>:<hmac>") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        proofInput = onIssueStubProof()
+                        proofFeedback = "Sample HMAC proof generated."
+                    }) {
+                        Text("Generate Stub")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val ok = onVerifyExternalProof(proofInput, false)
+                            proofFeedback = if (ok) "Proof verified (stub)." else "Proof rejected."
+                        },
+                        enabled = proofInput.isNotBlank()
+                    ) {
+                        Text("Verify QR")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val ok = onVerifyExternalProof(proofInput, true)
+                            proofFeedback = if (ok) "NFC proof verified (stub)." else "NFC proof rejected."
+                        },
+                        enabled = proofInput.isNotBlank()
+                    ) {
+                        Text("Verify NFC")
+                    }
+                }
+                proofFeedback?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = AccentAmber)
+                }
             }
         }
     }
