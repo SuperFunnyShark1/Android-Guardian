@@ -49,8 +49,8 @@ Last updated: 2026-12-28
 | Subtask 4 — Android Project Scaffold & Bindings | DONE (Gradle/NDK build BLOCKED) | Created Gradle Kotlin DSL project (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 28`), `libs.versions.toml`, dynamic `ndkVersion` + `verifyNdkMatch`, `proguard-rules.pro`, `scripts/build_rust_android.ps1`, and generated real UniFFI Kotlin bindings (`guardian_bridge.kt`, 74,784 B). `cargo ndk` & `gradlew assembleDebug` are **BLOCKED** until Android SDK/NDK is installed. |
 | Phase A — Hardened Core Verification | DONE | `cargo test --workspace -q`: **48 passed, 0 failed** (42 unit + 6 Android-contract integration tests). |
 | Phase B — Emulator Smoke Test | BLOCKED | Added `GuardianBridgeInstrumentedTest.kt` ready for `Galaxy_S25_FE_API36`; execution blocked because `C:\Users\max\AppData\Local\Android\Sdk` is empty (`adb`/`emulator`/NDK/API 36 image not installed). |
-| Phase C — Jetpack Compose UI | IN_PROGRESS | Next atomic step |
-| Phase D — Background Guards & ML Kit | PENDING | |
+| Phase C — Jetpack Compose UI | DONE (build/screenshot BLOCKED on SDK) | Dark theme + Serious Serif quote typography, HMAC-sealed `GuardianStateStore`, `GuardianViewModel`, all 5 screens (`DashboardScreen`, `BlocklistScreen`, `ChallengeRunnerScreen` with ExoPlayer + no-paste toolbar + SpeechRecognizer offline preference, `YoutubeReelsScreen`, `OnboardingScreen`), and `MainActivity`. |
+| Phase D — Background Guards & ML Kit | IN_PROGRESS | Next atomic step |
 | Phase E — Simulation Script & Bloat Audit | PENDING | |
 | Phase F — Extra Android Challenges | PENDING | Optional after A–E |
 
