@@ -30,29 +30,29 @@ uniffi::setup_scaffolding!();
 
 #[derive(Debug, uniffi::Error, thiserror::Error)]
 pub enum GuardianBridgeError {
-    #[error("{message}")]
-    InvalidInput { message: String },
-    #[error("{message}")]
-    StateError { message: String },
-    #[error("{message}")]
-    InternalError { message: String },
+    #[error("{reason}")]
+    InvalidInput { reason: String },
+    #[error("{reason}")]
+    StateError { reason: String },
+    #[error("{reason}")]
+    InternalError { reason: String },
 }
 
 fn err_invalid(e: impl ToString) -> GuardianBridgeError {
     GuardianBridgeError::InvalidInput {
-        message: e.to_string(),
+        reason: e.to_string(),
     }
 }
 
 fn err_state(e: impl ToString) -> GuardianBridgeError {
     GuardianBridgeError::StateError {
-        message: e.to_string(),
+        reason: e.to_string(),
     }
 }
 
 fn err_internal(e: impl ToString) -> GuardianBridgeError {
     GuardianBridgeError::InternalError {
-        message: e.to_string(),
+        reason: e.to_string(),
     }
 }
 

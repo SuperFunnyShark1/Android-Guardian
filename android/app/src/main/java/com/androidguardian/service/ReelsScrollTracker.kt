@@ -66,12 +66,12 @@ class ReelsScrollTracker(
         if (lastScrollAtMs != Long.MIN_VALUE && (nowMs - lastScrollAtMs) < selectors.scrollDebounceMs) {
             return ReelsDecision.Ignored
         }
-        lastScrollAtMs = nowMs
 
         val sig = reelSignature?.trim()?.takeIf { it.isNotEmpty() } ?: return ReelsDecision.Ignored
         if (!seenSignatures.add(sig)) {
             return ReelsDecision.Ignored
         }
+        lastScrollAtMs = nowMs
         if (seenSignatures.size > 500) {
             val iter = seenSignatures.iterator()
             if (iter.hasNext()) {
