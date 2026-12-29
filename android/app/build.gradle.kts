@@ -115,6 +115,7 @@ dependencies {
     implementation(libs.mlkit.language.id)
     implementation(libs.mlkit.translate)
     implementation(libs.media3.exoplayer)
+    implementation(libs.onnxruntime.android)
 
     // UniFFI Kotlin runtime dependency (JNA AAR)
     implementation("${libs.jna.get()}@aar")

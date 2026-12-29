@@ -1,5 +1,6 @@
 package com.androidguardian
 
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -35,11 +36,27 @@ import com.androidguardian.ui.screens.DashboardScreen
 import com.androidguardian.ui.screens.OnboardingScreen
 import com.androidguardian.ui.screens.YoutubeReelsScreen
 import com.androidguardian.ui.theme.AndroidGuardianTheme
+import com.androidguardian.youtube.MlKitCatGuardPipeline
 
 private data class NavTab(val label: String, val icon: ImageVector)
 
 class MainActivity : ComponentActivity() {
     private val viewModel: GuardianViewModel by viewModels()
+    private val catGuardPipeline: MlKitCatGuardPipeline by lazy {
+        MlKitCatGuardPipeline(applicationContext)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            catGuardPipeline.trimMemory()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        catGuardPipeline.close()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
