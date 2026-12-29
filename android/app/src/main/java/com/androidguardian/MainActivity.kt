@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 val notificationListenerConnected by viewModel.notificationListenerConnected.collectAsState()
                 val accessibilityAccessGranted by viewModel.accessibilityAccessGranted.collectAsState()
                 val accessibilityConnected by viewModel.accessibilityConnected.collectAsState()
+                val deviceOwnerStatus by viewModel.deviceOwnerStatus.collectAsState()
                 val banner by viewModel.bannerMessage.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
 
@@ -186,10 +187,24 @@ class MainActivity : ComponentActivity() {
                                 onManualCheck = { u, t, d -> viewModel.evaluateYoutubeManual(u, t, d) }
                             )
                             4 -> OnboardingScreen(
+                                state = state,
+                                deviceOwnerStatus = deviceOwnerStatus,
+                                nowEpochSec = nowEpochSec,
                                 accessibilityAccessGranted = accessibilityAccessGranted,
                                 accessibilityConnected = accessibilityConnected,
                                 notificationAccessGranted = notificationAccessGranted,
-                                notificationListenerConnected = notificationListenerConnected
+                                notificationListenerConnected = notificationListenerConnected,
+                                onSetPrivateDnsFilterMode = { viewModel.setPrivateDnsFilterMode(it) },
+                                onSetProductionLockdownDebugging = { viewModel.setProductionLockdownDebugging(it) },
+                                onSetProductionLockdownFactoryReset = { viewModel.setProductionLockdownFactoryReset(it) },
+                                onRequestPauseProtection = {
+                                    viewModel.startChallenge("pause", "15", "Pause protection 15m")
+                                    selectedTab = 2
+                                },
+                                onRequestReleaseDeviceOwner = {
+                                    viewModel.startChallenge("uninstall", "", "Release Device Owner")
+                                    selectedTab = 2
+                                }
                             )
                         }
                     }
