@@ -20,6 +20,7 @@ class GuardianAccessibilityService : AccessibilityService() {
     private lateinit var reelsTracker: ReelsScrollTracker
     private var serviceScope: CoroutineScope? = null
     private var lastScopedPackages: Set<String> = emptySet()
+    private var lastSettingsBlockToastMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -55,6 +56,16 @@ class GuardianAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         if (::repository.isInitialized) {
             repository.setAccessibilityConnected(false)
+            val state = repository.state.value
+            val nowSec = System.currentTimeMillis() / 1000L
+            if (!state.isPaused(nowSec)) {
+                AccessibilitySelfHealer.attemptSelfHeal(
+                    context = applicationContext,
+                    state = state,
+                    nowEpochSec = nowSec,
+                    forceWhenDisconnected = true
+                )
+            }
         }
         serviceScope?.cancel()
         serviceScope = null
@@ -96,7 +107,9 @@ class GuardianAccessibilityService : AccessibilityService() {
                     Toast.makeText(this, "Blocked by Android Guardian", Toast.LENGTH_SHORT).show()
                     return
                 }
-                if (pkg == YOUTUBE_PACKAGE) {
+                if (pkg == SETTINGS_PACKAGE) {
+                    if (checkAndBlockSettingsTamper(event)) return
+                } else if (pkg == YOUTUBE_PACKAGE) {
                     extractYouTubeTitleHint(event.source ?: rootInActiveWindow)?.let { title ->
                         repository.updateForegroundYoutubeTitleHint(title, nowMs)
                     }
@@ -105,7 +118,9 @@ class GuardianAccessibilityService : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (pkg == selectors.packageName) {
+                if (pkg == SETTINGS_PACKAGE) {
+                    if (checkAndBlockSettingsTamper(event)) return
+                } else if (pkg == selectors.packageName) {
                     val viewId = event.source?.viewIdResourceName
                     val sig = extractReelSignature(event.source)
                     when (val d = reelsTracker.onScrollEvent(pkg, viewId, sig, nowMs)) {
@@ -135,6 +150,51 @@ class GuardianAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() = Unit
+
+    private fun checkAndBlockSettingsTamper(event: AccessibilityEvent): Boolean {
+        val texts = collectShallowSettingsTexts(event)
+        val reason = AccessibilitySelfHealer.isRestrictedSettingsScreen(
+            className = event.className?.toString(),
+            visibleTexts = texts
+        ) ?: return false
+
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastSettingsBlockToastMs >= 2_000L) {
+            lastSettingsBlockToastMs = nowMs
+            Toast.makeText(
+                this,
+                "Protected ($reason) — pause via Challenge to modify Settings.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        return true
+    }
+
+    private fun collectShallowSettingsTexts(event: AccessibilityEvent): List<String> {
+        val out = ArrayList<String>(40)
+        event.text?.forEach { t ->
+            val s = t?.toString()?.trim().orEmpty()
+            if (s.isNotEmpty()) out.add(s)
+        }
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return out
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 40 && out.size < 40) {
+            val node = queue.removeFirst()
+            visited++
+            val txt = node.text?.toString()?.trim()
+            if (!txt.isNullOrEmpty()) out.add(txt)
+            val desc = node.contentDescription?.toString()?.trim()
+            if (!desc.isNullOrEmpty()) out.add(desc)
+            val childCount = node.childCount.coerceAtMost(12)
+            for (i in 0 until childCount) {
+                node.getChild(i)?.let { queue.addLast(it) }
+            }
+        }
+        return out
+    }
 
     private fun extractYouTubeTitleHint(root: AccessibilityNodeInfo?): String? {
         if (root == null) return null
@@ -191,6 +251,7 @@ class GuardianAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+        private const val SETTINGS_PACKAGE = "com.android.settings"
 
         private val BROWSER_PACKAGES = setOf(
             "com.android.chrome",
@@ -211,7 +272,8 @@ class GuardianAccessibilityService : AccessibilityService() {
             "org.mozilla.firefox",
             "com.sec.android.app.sbrowser",
             "com.microsoft.emmx",
-            "com.brave.browser"
+            "com.brave.browser",
+            "com.android.settings"
         )
 
         private val YOUTUBE_TITLE_VIEW_IDS = listOf(

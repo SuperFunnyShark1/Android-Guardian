@@ -158,6 +158,8 @@ class YouTubeMediaTracker(
     private var lastTickElapsedMs: Long = 0L
     private var lastLoggedVideoKey: String? = null
     private var lastLimitToastMs: Long = 0L
+    private var selfHealTickCounter: Int = 0
+    private var wasPausedOnLastTick: Boolean? = null
 
     private val verdictsByKey = ConcurrentHashMap<String, CatGuardVerdictDto>()
     private val inFlightKeys = ConcurrentHashMap.newKeySet<String>()
@@ -184,6 +186,7 @@ class YouTubeMediaTracker(
             val controllers = queryActiveSessions()
             syncControllerCallbacks(controllers)
             evaluateSnapshot(controllers, deltaSecs = deltaSecs)
+            runSelfHealAndPauseExpiryCheck()
             handler.postDelayed(this, TICK_INTERVAL_MS)
         }
     }
@@ -201,6 +204,7 @@ class YouTubeMediaTracker(
         val initial = queryActiveSessions()
         syncControllerCallbacks(initial)
         evaluateSnapshot(initial, deltaSecs = 0L)
+        runSelfHealAndPauseExpiryCheck(forceCheck = true)
         handler.postDelayed(tickRunnable, TICK_INTERVAL_MS)
     }
 
@@ -496,6 +500,31 @@ class YouTubeMediaTracker(
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
             ?: return null
         return runCatching { raw.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+    }
+
+    private fun runSelfHealAndPauseExpiryCheck(forceCheck: Boolean = false) {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val state = repository.state.value
+        val isPaused = state.isPaused(nowSec)
+
+        if (wasPausedOnLastTick == true && !isPaused) {
+            repository.syncDeviceOwnerEnforcement(nowSec)
+        }
+        wasPausedOnLastTick = isPaused
+
+        if (!forceCheck) {
+            selfHealTickCounter += 1
+            if (selfHealTickCounter < 10) return
+            selfHealTickCounter = 0
+        }
+
+        if (!isPaused && !repository.accessibilityConnected.value) {
+            AccessibilitySelfHealer.attemptSelfHeal(
+                context = context,
+                state = state,
+                nowEpochSec = nowSec
+            )
+        }
     }
 
     private fun pauseWithToast(controller: MediaController) {

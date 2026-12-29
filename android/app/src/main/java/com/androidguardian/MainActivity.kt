@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.androidguardian.data.GuardianRepository
+import com.androidguardian.service.AccessibilitySelfHealer
 import com.androidguardian.service.GuardianNotificationListenerService
 import com.androidguardian.ui.GuardianViewModel
 import com.androidguardian.ui.screens.BlocklistScreen
@@ -58,7 +59,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshFromDisk()
+        val state = viewModel.state.value
+        val nowSec = viewModel.nowEpochSec()
+        AccessibilitySelfHealer.attemptSelfHeal(applicationContext, state, nowSec)
         viewModel.refreshServicePermissions()
+        viewModel.refreshDeviceOwnerStatus()
         if (GuardianRepository.isNotificationListenerEnabled(this)) {
             runCatching {
                 NotificationListenerService.requestRebind(
