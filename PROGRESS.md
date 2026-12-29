@@ -9,17 +9,17 @@ Last updated: 2026-12-28
 ## Environment Inspection
 | Item | Status / Value |
 |---|---|
-| `ANDROID_HOME` | `C:\Users\max\AppData\Local\Android\Sdk` (directory exists, **EMPTY — 0 items**) |
-| `ANDROID_SDK_ROOT` | `C:\Users\max\AppData\Local\Android\Sdk` (same empty directory) |
-| `ANDROID_NDK_HOME` | Unset; no `<Sdk>\ndk\` folder installed |
+| `ANDROID_HOME` | `C:\Users\max\AppData\Local\Android\Sdk` (installed) |
+| `ANDROID_SDK_ROOT` | `C:\Users\max\AppData\Local\Android\Sdk` (installed) |
+| `ANDROID_NDK_HOME` | `C:\Users\max\AppData\Local\Android\Sdk\ndk\29.0.14033849` (NDK `29.0.14033849`) |
 | `JAVA_HOME` | `C:\Program Files\Android\Android Studio\jbr` (OpenJDK `25.0.4.1`, `java.exe` not on PATH) |
+| Installed platforms / build-tools | `platforms/android-36.1`, `platforms/android-37.0`, `build-tools/36.0.0` (and `28.0.3`) |
 | `rustc` / `cargo` | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
 | Installed Rust targets | `aarch64-linux-android`, `x86_64-linux-android`, `x86_64-pc-windows-msvc` |
 | `cargo-ndk` | `4.1.2` |
-| `adb` / `emulator` | **NOT INSTALLED** (empty Android SDK) |
-| AVD `Galaxy_S25_FE_API36` | **NOT INSTALLED** (no `.android\avd\` directory) |
-| `emulator -accel-check` | **BLOCKED** (emulator binary missing) |
-| System `gradle` | Not on PATH; Gradle wrapper properties will be checked/added in Subtask 4 |
+| `adb` / `emulator` | Installed (`platform-tools/adb.exe`, `emulator/emulator.exe`) |
+| AVD `Galaxy_S25_FE_API36` | Installed (API 36.1 `google_apis_playstore/x86_64` & `ps16k`, 1080x2340, 385 dpi, 4096 MB RAM, 4 cores, WHPX enabled) |
+| System `gradle` | Not on PATH; Gradle wrapper will be added in Step 2 |
 
 ### Verified Desktop Guardian Source Paths (Read-Only)
 - `crates/shared/src/`: `challenge.rs`, `domain.rs`, `hmac_util.rs`, `hosts.rs`, `ipc.rs`, `keywords.rs`, `lib.rs`, `list_import.rs`, `pipe.rs`, `quote_challenge.rs`, `schema.rs`, `service_info.rs`, `speech_verify.rs`, `steam_budget.rs`, `url_path.rs`, `youtube.rs`
@@ -46,7 +46,7 @@ Last updated: 2026-12-28
 | Subtask 1 — Repo Hygiene & `PROGRESS.md` | DONE | `.gitignore` updated for Rust + Android + ML/audio/secrets; env & source paths recorded |
 | Subtask 2 — Rust Workspace + UniFFI | DONE | `rust/guardian_core`, `rust/guardian_bridge`, `rust/uniffi-bindgen` (`uniffi = "0.28"`). `cargo test --workspace -q`: **42 passed, 0 failed**. Zero Steam/Opus-MT/lingua/WinHTTP/Named-Pipe deps. |
 | Subtask 3 — Copy Portable Assets & `sync_assets.ps1` | DONE | Copied `challenges.json`, `audio_manifest.json`, `rules.toml`, `tokenizer.json`, adapted `bundle.json` (`mlkit`), `reels_selectors.json`. `sync_assets.ps1` ran: **398/398 audio OGG verified, 2/2 ONNX models verified** (`thumbnail_cnn.onnx`, `text_encoder.onnx`) into gitignored dirs. |
-| Subtask 4 — Android Project Scaffold & Bindings | DONE (Gradle/NDK build BLOCKED) | Created Gradle Kotlin DSL project (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 28`), `libs.versions.toml`, dynamic `ndkVersion` + `verifyNdkMatch`, `proguard-rules.pro`, `scripts/build_rust_android.ps1`, and generated real UniFFI Kotlin bindings (`guardian_bridge.kt`, 74,784 B). `cargo ndk` & `gradlew assembleDebug` are **BLOCKED** until Android SDK/NDK is installed. |
+| Subtask 4 — Android Project Scaffold & Bindings | DONE (`.so` built; Gradle next) | Created Gradle Kotlin DSL project (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 28`), `libs.versions.toml`, dynamic `ndkVersion` + `verifyNdkMatch`, `proguard-rules.pro`, `scripts/build_rust_android.ps1`, and UniFFI Kotlin bindings (`guardian_bridge.kt`). **Step 1 DONE:** `cargo ndk` built `arm64-v8a` (`4.31 MB`, `4,514,616 B`) & `x86_64` (`4.53 MB`, `4,745,072 B`) `.so` libraries with NDK `29.0.14033849`; `llvm-readelf -lW` confirmed all `LOAD` segments aligned to `0x4000` (16 KB) for both ABIs. |
 | Phase A — Hardened Core Verification | DONE | `cargo test --workspace -q`: **48 passed, 0 failed** (42 unit + 6 Android-contract integration tests). |
 | Phase B — Emulator Smoke Test | BLOCKED | Added `GuardianBridgeInstrumentedTest.kt` ready for `Galaxy_S25_FE_API36`; execution blocked because `C:\Users\max\AppData\Local\Android\Sdk` is empty (`adb`/`emulator`/NDK/API 36 image not installed). |
 | Phase C — Jetpack Compose UI | DONE (build/screenshot BLOCKED on SDK) | Dark theme + Serious Serif quote typography, HMAC-sealed `GuardianStateStore`, `GuardianViewModel`, all 5 screens (`DashboardScreen`, `BlocklistScreen`, `ChallengeRunnerScreen` with ExoPlayer + no-paste toolbar + SpeechRecognizer offline preference, `YoutubeReelsScreen`, `OnboardingScreen`), and `MainActivity`. |
