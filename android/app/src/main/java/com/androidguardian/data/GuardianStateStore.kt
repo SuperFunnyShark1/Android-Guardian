@@ -10,6 +10,16 @@ import uniffi.guardian_bridge.hmacVerify
 import uniffi.guardian_bridge.ytBudgetDefaultJson
 import java.io.File
 
+enum class PrivateDnsFilterMode(val id: String, val host: String, val label: String) {
+    ADULT("adult", "adult-filter-dns.cleanbrowsing.org", "Adult Filter"),
+    FAMILY("family", "family-filter-dns.cleanbrowsing.org", "Family Filter");
+
+    companion object {
+        fun fromId(raw: String?): PrivateDnsFilterMode =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: ADULT
+    }
+}
+
 data class ReelsWindowStatus(
     val used: Int,
     val limit: Int,
@@ -25,7 +35,10 @@ data class GuardianState(
     val reelsWatchedInWindow: Int,
     val reelsWindowStartedAtEpochSec: Long?,
     val pausedUntilEpochSec: Long?,
-    val youtubeBudgetJson: String
+    val youtubeBudgetJson: String,
+    val privateDnsFilterMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
+    val productionLockdownDebugging: Boolean = false,
+    val productionLockdownFactoryReset: Boolean = false
 ) {
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
@@ -111,7 +124,10 @@ class GuardianStateStore(private val context: Context) {
                 reelsWatchedInWindow = watchedInWindow,
                 reelsWindowStartedAtEpochSec = windowStarted,
                 pausedUntilEpochSec = if (obj.isNull("paused_until")) null else obj.optLong("paused_until"),
-                youtubeBudgetJson = obj.optString("youtube_budget_json", ytBudgetDefaultJson())
+                youtubeBudgetJson = obj.optString("youtube_budget_json", ytBudgetDefaultJson()),
+                privateDnsFilterMode = PrivateDnsFilterMode.fromId(obj.optString("private_dns_mode", "adult")),
+                productionLockdownDebugging = obj.optBoolean("production_lockdown_debugging", false),
+                productionLockdownFactoryReset = obj.optBoolean("production_lockdown_factory_reset", false)
             )
         }.getOrElse { defaultState() }
     }
@@ -136,6 +152,9 @@ class GuardianStateStore(private val context: Context) {
                 put("paused_until", JSONObject.NULL)
             }
             put("youtube_budget_json", enforcedState.youtubeBudgetJson)
+            put("private_dns_mode", enforcedState.privateDnsFilterMode.id)
+            put("production_lockdown_debugging", enforcedState.productionLockdownDebugging)
+            put("production_lockdown_factory_reset", enforcedState.productionLockdownFactoryReset)
         }
         val payload = payloadObj.toString()
         val key = getOrCreateKeyHexLocked()
@@ -167,7 +186,10 @@ class GuardianStateStore(private val context: Context) {
             reelsWatchedInWindow = 0,
             reelsWindowStartedAtEpochSec = null,
             pausedUntilEpochSec = null,
-            youtubeBudgetJson = ytBudgetDefaultJson()
+            youtubeBudgetJson = ytBudgetDefaultJson(),
+            privateDnsFilterMode = PrivateDnsFilterMode.ADULT,
+            productionLockdownDebugging = false,
+            productionLockdownFactoryReset = false
         )
     }
 

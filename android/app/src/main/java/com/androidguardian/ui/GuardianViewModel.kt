@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.androidguardian.BuildConfig
 import com.androidguardian.challenge.ExternalProof
 import com.androidguardian.challenge.HmacStubExternalProofVerifier
 import com.androidguardian.challenge.ProofVerificationResult
@@ -12,6 +13,9 @@ import com.androidguardian.data.ActiveYoutubePlayback
 import com.androidguardian.data.EvalLogEntry
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
+import com.androidguardian.data.PrivateDnsFilterMode
+import com.androidguardian.service.DeviceOwnerPolicy
+import com.androidguardian.service.DeviceOwnerStatus
 import com.androidguardian.youtube.FetchedVideoMeta
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +64,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     val activePlayback: StateFlow<ActiveYoutubePlayback?> = repository.activePlayback
     val notificationListenerConnected: StateFlow<Boolean> = repository.notificationListenerConnected
     val accessibilityConnected: StateFlow<Boolean> = repository.accessibilityConnected
+    val deviceOwnerStatus: StateFlow<DeviceOwnerStatus> = repository.deviceOwnerStatus
 
     private val _notificationAccessGranted = MutableStateFlow(
         GuardianRepository.isNotificationListenerEnabled(application)
@@ -102,7 +107,10 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         return res
     }
 
-    val devSkipEnabled: Boolean = runCatching { challengeDevSkipEnabled() }.getOrDefault(false)
+    val devSkipEnabled: Boolean = DeviceOwnerPolicy.isDevSkipAllowed(
+        isDebugBuild = BuildConfig.DEBUG,
+        coreFlag = runCatching { challengeDevSkipEnabled() }.getOrDefault(false)
+    )
     val inactivityTimeoutSecs: Long =
         runCatching { challengeInactivityTimeoutSecs().toLong() }.getOrDefault(300L)
 
@@ -113,6 +121,37 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshFromDisk() {
         repository.refreshFromDisk()
+    }
+
+    fun refreshDeviceOwnerStatus() {
+        repository.refreshDeviceOwnerStatus()
+    }
+
+    fun syncDeviceOwnerEnforcement() {
+        repository.syncDeviceOwnerEnforcement(nowEpochSec())
+    }
+
+    fun setPrivateDnsFilterMode(mode: PrivateDnsFilterMode) {
+        repository.mutateState { it.copy(privateDnsFilterMode = mode) }
+        _bannerMessage.value = "Private DNS set to ${mode.label} (${mode.host})."
+    }
+
+    fun setProductionLockdownDebugging(enabled: Boolean) {
+        repository.mutateState { it.copy(productionLockdownDebugging = enabled) }
+        _bannerMessage.value = if (enabled) {
+            "Production Lockdown: USB debugging restricted."
+        } else {
+            "Production Lockdown: USB debugging allowed."
+        }
+    }
+
+    fun setProductionLockdownFactoryReset(enabled: Boolean) {
+        repository.mutateState { it.copy(productionLockdownFactoryReset = enabled) }
+        _bannerMessage.value = if (enabled) {
+            "Production Lockdown: Factory reset restricted."
+        } else {
+            "Production Lockdown: Factory reset restriction cleared."
+        }
     }
 
     fun refreshServicePermissions() {
@@ -289,6 +328,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun devSkipStep() {
+        if (!devSkipEnabled) return
         val active = _challenge.value ?: return
         val submission = JSONObject().apply { put("type", "dev_skip") }.toString()
         advanceChallenge(active, submission)
@@ -341,6 +381,14 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             }
             "disable_youtube_guard" -> {
                 repository.mutateState { it.copy(youtubeGuardEnabled = false) }
+            }
+            "uninstall" -> {
+                val released = repository.releaseDeviceOwnerAfterChallenge()
+                _bannerMessage.value = if (released) {
+                    "Device Owner released cleanly. App can now be uninstalled."
+                } else {
+                    "Device Owner was not active or could not be released."
+                }
             }
         }
     }

@@ -3,6 +3,8 @@ package com.androidguardian.data
 import android.content.ComponentName
 import android.content.Context
 import android.provider.Settings
+import com.androidguardian.service.DeviceOwnerManager
+import com.androidguardian.service.DeviceOwnerStatus
 import com.androidguardian.service.GuardianAccessibilityService
 import com.androidguardian.service.GuardianNotificationListenerService
 import com.androidguardian.youtube.InnerTubeClient
@@ -58,8 +60,13 @@ class GuardianRepository private constructor(private val appContext: Context) {
     private val historyLock = Any()
     private val historyFile = File(appContext.filesDir, "eval_history.json")
 
+    private val deviceOwnerManager = DeviceOwnerManager(appContext)
+
     private val _state = MutableStateFlow(store.load())
     val state: StateFlow<GuardianState> = _state.asStateFlow()
+
+    private val _deviceOwnerStatus = MutableStateFlow(deviceOwnerManager.readStatus(_state.value))
+    val deviceOwnerStatus: StateFlow<DeviceOwnerStatus> = _deviceOwnerStatus.asStateFlow()
 
     private val _evalHistory = MutableStateFlow(loadEvalHistory())
     val evalHistory: StateFlow<List<EvalLogEntry>> = _evalHistory.asStateFlow()
@@ -98,18 +105,51 @@ class GuardianRepository private constructor(private val appContext: Context) {
         synchronized(historyLock) {
             _evalHistory.value = loadEvalHistory()
         }
+        refreshDeviceOwnerStatus()
+    }
+
+    fun refreshDeviceOwnerStatus(): DeviceOwnerStatus {
+        val status = deviceOwnerManager.readStatus(_state.value)
+        _deviceOwnerStatus.value = status
+        return status
+    }
+
+    fun syncDeviceOwnerEnforcement(nowEpochSec: Long = System.currentTimeMillis() / 1000L): DeviceOwnerStatus {
+        val current = synchronized(stateLock) { _state.value }
+        val status = deviceOwnerManager.applyEnforcement(current, nowEpochSec)
+        _deviceOwnerStatus.value = status
+        return status
+    }
+
+    fun releaseDeviceOwnerAfterChallenge(): Boolean {
+        val packages = synchronized(stateLock) { _state.value.blockedPackages }
+        val released = deviceOwnerManager.releaseDeviceOwnerAfterChallenge(packages)
+        refreshDeviceOwnerStatus()
+        return released
     }
 
     fun mutateState(transform: (GuardianState) -> GuardianState): GuardianState {
-        synchronized(stateLock) {
+        var policyChanged = false
+        val next = synchronized(stateLock) {
             val current = store.load()
-            val next = transform(current).let {
+            val updated = transform(current).let {
                 it.copy(blockedPackages = GuardianStateStore.enforcePermanentPackages(it.blockedPackages))
             }
-            store.save(next)
-            _state.value = next
-            return next
+            policyChanged =
+                current.blockedPackages != updated.blockedPackages ||
+                current.blockedDomains != updated.blockedDomains ||
+                current.pausedUntilEpochSec != updated.pausedUntilEpochSec ||
+                current.privateDnsFilterMode != updated.privateDnsFilterMode ||
+                current.productionLockdownDebugging != updated.productionLockdownDebugging ||
+                current.productionLockdownFactoryReset != updated.productionLockdownFactoryReset
+            store.save(updated)
+            _state.value = updated
+            updated
         }
+        if (policyChanged) {
+            syncDeviceOwnerEnforcement()
+        }
+        return next
     }
 
     fun recordYoutubeWatchSecs(deltaSecs: Long, nowSec: Long): BudgetUpdateDto? {

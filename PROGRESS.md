@@ -1,6 +1,6 @@
 # Android Guardian — Port Progress
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 ## Repository Boundaries
 - **Target repo (all writes & commits):** `C:\Users\max\Desktop\app\Android Guardian` (git branch `main`)
@@ -53,6 +53,7 @@ Last updated: 2026-12-28
 | Phase D — Background Guards & ML Kit | DONE | Added scoped `accessibility_service_config.xml`, `ReelsScrollTracker` + `GuardianAccessibilityService`, `GuardianNotificationListenerService` + `YouTubeMediaTracker`, `InnerTubeClient`, `MlKitCatGuardPipeline` + **Step 4 ONNX Runtime Mobile (`onnxruntime-android:1.20.0`)** + 7-day SQLite verdict cache (`CatGuardVerdictCache.kt`) + lazy `OnnxCatGuardClassifier.kt` (`Dispatchers.Default`, 2 intra-op / 1 inter-op threads, `unload()` on `onTrimMemory`, fail-safe ALLOW). Instrumented `OnnxCatGuardInstrumentedTest` **PASSED (5/5 total)**: real inference on `text_encoder.onnx` + `thumbnail_cnn.onnx` returned `block=false p=0.0470 (textLogit=-3.269, visLogit=-0.542)`, missing model triggered `OnnxFailSafeAllow`. Post-ORT `sim_test.ps1`: **APK `293.78 MB` (`308,054,065 B`)**, **idle PSS `109.31 MB` (`111,932 KB`)**, zero FATAL/ANR, bloat audit PASS. |
 | Phase E — Simulation Script & Bloat Audit | DONE | `scripts/sim_test.ps1` passed on `Galaxy_S25_FE_API36`: `PAGE_SIZE=4096`, `APK_SIZE=257.38 MB`, idle `TOTAL PSS: 113,428 KB (110.77 MB)`, zero app wake locks, zero FATAL/ANR, bloat audit PASS, `arm64-v8a` & `x86_64` ELF `LOAD` alignment `0x4000` (16 KB). `cargo test --workspace -q`: **48 passed, 0 failed**. |
 | Phase F — Extra Android Challenges | DONE | Added **Cloze/recall quote mode** (`ClozeChallengeHelper.kt` + JVM test + toggle in `ChallengeRunnerScreen`), **`TYPE_STEP_COUNTER` step-gate** (`StepGateManager.kt` + `ACTIVITY_RECOGNITION` + graceful fallback when sensor absent or no events within 3 s), **NFC/QR unlock stub** (`ExternalProofVerifier.kt` + `HmacStubExternalProofVerifier` + JVM test + UI hook), and **opt-in Device Admin uninstall-friction toggle** (`GuardianDeviceAdminReceiver.kt`, `device_admin_policies.xml`, kept **OFF by default** in `OnboardingScreen`). |
+| Device Owner Subtask 1 — `DeviceOwnerManager` & Debug Gates | DONE | Added `DeviceOwnerManager.kt` + `DeviceOwnerPolicy` (`setUninstallBlocked`, `DISALLOW_APPS_CONTROL`, CleanBrowsing Private DNS + `DISALLOW_CONFIG_PRIVATE_DNS`, `setPackagesSuspended`, Chrome `URLBlocklist`, `DISALLOW_INSTALL_UNKNOWN_SOURCES`, `DISALLOW_SAFE_BOOT`, opt-in Production Lockdown `DISALLOW_DEBUGGING_FEATURES` / `DISALLOW_FACTORY_RESET` strictly OFF by default, clean `clearDeviceOwnerApp()` exit without `removeActiveAdmin()`), debug-only `android:testOnly="true"` (`src/debug/AndroidManifest.xml`), `BuildConfig.DEBUG` gate on `devSkipEnabled`, and `-t` flag in `scripts/sim_test.ps1`. |
 
 ## Final Summary (Emulator Verified — Ready for Physical Galaxy S25 FE)
 - **What passed & is committed on `main`:**

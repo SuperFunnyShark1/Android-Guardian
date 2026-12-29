@@ -52,7 +52,7 @@ if (-not (Test-Path $ApkPath)) {
 $apkBytes = (Get-Item $ApkPath).Length
 Write-Host ("APK_SIZE={0:N2} MB ({1} bytes)" -f ($apkBytes / 1MB), $apkBytes)
 
-& $Adb install -r $ApkPath
+& $Adb install -r -t $ApkPath
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $Adb logcat -c | Out-Null
 & $Adb shell am start -n "$PackageName/.MainActivity"
