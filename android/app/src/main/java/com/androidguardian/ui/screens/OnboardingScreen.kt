@@ -34,9 +34,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.androidguardian.service.GuardianDeviceAdminReceiver
 import com.androidguardian.ui.theme.AccentAmber
+import com.androidguardian.ui.theme.AccentEmerald
 
 @Composable
-fun OnboardingScreen() {
+fun OnboardingScreen(
+    accessibilityAccessGranted: Boolean = false,
+    accessibilityConnected: Boolean = false,
+    notificationAccessGranted: Boolean = false,
+    notificationListenerConnected: Boolean = false
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val dpm = remember { context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager }
@@ -64,7 +70,13 @@ fun OnboardingScreen() {
 
         ChecklistCard(
             title = "1. Accessibility Service",
-            description = "Scoped strictly to TikTok, X/Twitter, Reddit, Instagram, YouTube, and common mobile browsers.",
+            description = "Scoped strictly to blocked apps, Instagram Reels, YouTube, and supported browsers.",
+            statusText = when {
+                accessibilityConnected -> "Enabled & Connected"
+                accessibilityAccessGranted -> "Enabled (Connecting...)"
+                else -> "Not Enabled"
+            },
+            statusOk = accessibilityAccessGranted || accessibilityConnected,
             actionLabel = "Open Accessibility Settings"
         ) {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -72,7 +84,13 @@ fun OnboardingScreen() {
 
         ChecklistCard(
             title = "2. Notification Listener",
-            description = "Tracks active YouTube MediaSession playback (PLAYING vs PAUSED) without polling or wake locks.",
+            description = "Tracks active YouTube MediaSession playback (foreground & background) without wake locks.",
+            statusText = when {
+                notificationListenerConnected -> "Enabled & Connected"
+                notificationAccessGranted -> "Enabled (Connecting...)"
+                else -> "Not Enabled"
+            },
+            statusOk = notificationAccessGranted || notificationListenerConnected,
             actionLabel = "Open Notification Access"
         ) {
             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -81,6 +99,8 @@ fun OnboardingScreen() {
         ChecklistCard(
             title = "3. Battery Unrestricted",
             description = "Prevents Android from killing the background guards during long sessions.",
+            statusText = null,
+            statusOk = true,
             actionLabel = "Open Battery Settings"
         ) {
             context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
@@ -89,6 +109,8 @@ fun OnboardingScreen() {
         ChecklistCard(
             title = "4. Private DNS Setup",
             description = "Configure CleanBrowsing Adult/Family hostname in system Private DNS settings.",
+            statusText = null,
+            statusOk = true,
             actionLabel = "Open Wireless Settings"
         ) {
             context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
@@ -158,6 +180,8 @@ fun OnboardingScreen() {
 private fun ChecklistCard(
     title: String,
     description: String,
+    statusText: String?,
+    statusOk: Boolean,
     actionLabel: String,
     onClick: () -> Unit
 ) {
@@ -166,7 +190,20 @@ private fun ChecklistCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (statusText != null) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (statusOk) AccentEmerald else AccentAmber
+                    )
+                }
+            }
             Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = onClick) {
                 Text(actionLabel)

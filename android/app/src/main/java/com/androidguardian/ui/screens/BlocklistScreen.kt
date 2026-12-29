@@ -6,15 +6,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,21 +27,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.androidguardian.data.GuardianState
+import com.androidguardian.data.GuardianStateStore
+import com.androidguardian.ui.theme.AccentAmber
 
-private val DEFAULT_APP_PRESETS = listOf(
-    "TikTok (Global)" to "com.zhiliaoapp.musically",
-    "TikTok (Asia)" to "com.ss.android.ugc.trill",
-    "X / Twitter" to "com.twitter.android",
-    "Reddit" to "com.reddit.frontpage"
+private val PERMANENT_APP_LABELS = mapOf(
+    "com.zhiliaoapp.musically" to "TikTok (Global)",
+    "com.ss.android.ugc.trill" to "TikTok (Asia)",
+    "com.twitter.android" to "X / Twitter",
+    "com.reddit.frontpage" to "Reddit"
 )
 
 @Composable
 fun BlocklistScreen(
     state: GuardianState,
-    onTogglePackage: (String) -> Unit,
     onAddCustomPackage: (String) -> Unit,
-    onAddDomain: (String) -> Unit,
-    onRequestRemoveDomain: (String) -> Unit
+    onAddDomain: (String) -> Unit
 ) {
     var domainInput by remember { mutableStateOf("") }
     var packageInput by remember { mutableStateOf("") }
@@ -59,24 +61,48 @@ fun BlocklistScreen(
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Blocked Apps", style = MaterialTheme.typography.titleMedium)
-                val allPackages = (DEFAULT_APP_PRESETS.map { it.second } + state.blockedPackages).distinct()
+                Text(
+                    "Core apps are permanently locked. Additional apps you add are also permanently blocked.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val allPackages = GuardianStateStore.enforcePermanentPackages(state.blockedPackages)
                 allPackages.forEach { pkg ->
-                    val label = DEFAULT_APP_PRESETS.firstOrNull { it.second == pkg }?.first ?: pkg
+                    val isPermanentCore = pkg in GuardianStateStore.PERMANENT_BLOCKED_PACKAGES
+                    val label = PERMANENT_APP_LABELS[pkg] ?: pkg
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(label, style = MaterialTheme.typography.bodyMedium)
-                            Text(pkg, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                pkg,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Switch(
-                            checked = state.blockedPackages.contains(pkg),
-                            onCheckedChange = { onTogglePackage(pkg) }
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Locked",
+                                tint = AccentAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isPermanentCore) "Permanent" else "Blocked",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AccentAmber
+                            )
+                        }
                     }
                 }
+
                 OutlinedTextField(
                     value = packageInput,
                     onValueChange = { packageInput = it },
@@ -103,7 +129,7 @@ fun BlocklistScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Blocked Domains", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Adding is immediate; removing requires passing a Quote Challenge.",
+                    "Domains added here are permanently blocked and cannot be removed.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -126,7 +152,11 @@ fun BlocklistScreen(
                     }
                 }
                 if (state.blockedDomains.isEmpty()) {
-                    Text("No custom domains blocked yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "No custom domains blocked yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 } else {
                     state.blockedDomains.forEach { domain ->
                         Row(
@@ -135,8 +165,21 @@ fun BlocklistScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(domain, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            OutlinedButton(onClick = { onRequestRemoveDomain(domain) }) {
-                                Text("Remove")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Locked",
+                                    tint = AccentAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Blocked",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AccentAmber
+                                )
                             }
                         }
                     }

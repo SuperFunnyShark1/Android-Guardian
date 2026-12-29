@@ -1,5 +1,6 @@
 package com.androidguardian.service
 
+import com.androidguardian.data.GuardianStateStore
 import org.json.JSONObject
 
 data class ReelsSelectors(
@@ -31,28 +32,44 @@ data class ReelsSelectors(
 
 sealed interface ReelsDecision {
     data object Ignored : ReelsDecision
-    data class Counted(val countToday: Int, val limit: Int) : ReelsDecision
-    data class LimitExceeded(val countToday: Int, val limit: Int) : ReelsDecision
+    data class Counted(
+        val countInWindow: Int,
+        val limit: Int,
+        val windowStartedAtEpochSec: Long
+    ) : ReelsDecision
+
+    data class LimitExceeded(
+        val countInWindow: Int,
+        val limit: Int,
+        val windowStartedAtEpochSec: Long
+    ) : ReelsDecision
 }
 
 /**
- * Pure JVM testable state machine for Instagram Reels scroll debouncing and unique Reel counting.
+ * Pure JVM testable state machine for Instagram Reels scroll debouncing and
+ * unique Reel counting within a fixed 15-Reels / 6-hour rolling window.
  */
 class ReelsScrollTracker(
     private val selectors: ReelsSelectors,
-    initialCount: Int = 0
+    initialCount: Int = 0,
+    initialWindowStartedAtEpochSec: Long? = null,
+    private val limit: Int = GuardianStateStore.REELS_HARD_LIMIT,
+    private val windowSecs: Long = GuardianStateStore.REELS_WINDOW_SECS
 ) {
     private val seenSignatures = LinkedHashSet<String>()
     private var lastScrollAtMs: Long = Long.MIN_VALUE
-    var countToday: Int = initialCount
+
+    var countInWindow: Int = initialCount.coerceAtLeast(0)
+        private set
+
+    var windowStartedAtEpochSec: Long? = initialWindowStartedAtEpochSec
         private set
 
     fun onScrollEvent(
         packageName: String,
         viewId: String?,
         reelSignature: String?,
-        nowMs: Long,
-        dailyLimit: Int
+        nowMs: Long
     ): ReelsDecision {
         if (packageName != selectors.packageName) return ReelsDecision.Ignored
 
@@ -62,6 +79,14 @@ class ReelsScrollTracker(
                 viewId in selectors.authorViewIds
             )
         if (!isKnownView) return ReelsDecision.Ignored
+
+        val nowSec = nowMs / 1000L
+        val started = windowStartedAtEpochSec
+        if (started != null && (nowSec < started || (nowSec - started) >= windowSecs)) {
+            windowStartedAtEpochSec = null
+            countInWindow = 0
+            seenSignatures.clear()
+        }
 
         if (lastScrollAtMs != Long.MIN_VALUE && (nowMs - lastScrollAtMs) < selectors.scrollDebounceMs) {
             return ReelsDecision.Ignored
@@ -80,11 +105,12 @@ class ReelsScrollTracker(
             }
         }
 
-        countToday += 1
-        return if (countToday > dailyLimit) {
-            ReelsDecision.LimitExceeded(countToday, dailyLimit)
+        val effectiveStart = windowStartedAtEpochSec ?: nowSec.also { windowStartedAtEpochSec = it }
+        countInWindow += 1
+        return if (countInWindow > limit) {
+            ReelsDecision.LimitExceeded(countInWindow, limit, effectiveStart)
         } else {
-            ReelsDecision.Counted(countToday, dailyLimit)
+            ReelsDecision.Counted(countInWindow, limit, effectiveStart)
         }
     }
 }

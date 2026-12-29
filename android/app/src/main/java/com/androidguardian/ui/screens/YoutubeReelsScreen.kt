@@ -1,20 +1,29 @@
 package com.androidguardian.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,19 +32,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.androidguardian.data.ActiveYoutubePlayback
+import com.androidguardian.data.EvalLogEntry
 import com.androidguardian.data.GuardianState
-import com.androidguardian.ui.EvalLogEntry
+import com.androidguardian.data.GuardianStateStore
+import com.androidguardian.ui.theme.AccentAmber
 import com.androidguardian.ui.theme.AccentEmerald
+import com.androidguardian.ui.theme.DangerCrimson
+import uniffi.guardian_bridge.BudgetStatusDto
 
 @Composable
 fun YoutubeReelsScreen(
     state: GuardianState,
+    budgetStatus: BudgetStatusDto,
+    nowEpochSec: Long,
     evalLog: List<EvalLogEntry>,
+    activePlayback: ActiveYoutubePlayback?,
+    notificationAccessGranted: Boolean,
+    notificationListenerConnected: Boolean,
     onRequestDisableYoutubeGuard: () -> Unit,
-    onManualCheck: (String, String, String) -> Unit,
-    onUpdateReelsLimit: (Int) -> Unit
+    onManualCheck: (String, String, String) -> Unit
 ) {
+    val context = LocalContext.current
     var urlInput by remember { mutableStateOf("") }
     var titleInput by remember { mutableStateOf("") }
     var descInput by remember { mutableStateOf("") }
@@ -49,21 +72,251 @@ fun YoutubeReelsScreen(
     ) {
         Text("YouTube AI & Reels Limits", style = MaterialTheme.typography.headlineSmall)
 
+        if (!notificationAccessGranted) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = AccentAmber)
+                        Text(
+                            "Notification Access Not Enabled",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AccentAmber
+                        )
+                    }
+                    Text(
+                        "YouTube video detection & background playback timing require Notification Access.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            }
+                        }
+                    ) {
+                        Text("Open Notification Access")
+                    }
+                }
+            }
+        }
+
+        // YouTube AI Guard & Live Timer card
+        val usedSecs = budgetStatus.usedSecs.toLong().coerceAtLeast(0L)
+        val limitSecs = budgetStatus.limitSecs.toLong().coerceAtLeast(1L)
+        val ytProgress = (usedSecs.toFloat() / limitSecs.toFloat()).coerceIn(0f, 1f)
+        val ytResetSecs = budgetStatus.resetsAt?.let { it.toLong() - nowEpochSec }?.coerceAtLeast(0L) ?: 0L
+
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("YouTube AI Guard", style = MaterialTheme.typography.titleMedium)
+                Text("YouTube AI Guard & Live Timer", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    if (state.youtubeGuardEnabled) "Enabled (CatGuard Tier-1 rules + ML Kit translation)"
-                    else "Disabled",
-                    color = if (state.youtubeGuardEnabled) AccentEmerald else MaterialTheme.colorScheme.error,
+                    if (state.youtubeGuardEnabled) {
+                        val conn = if (notificationListenerConnected) "Listener connected" else "Waiting for listener"
+                        "Enabled (CatGuard ONNX + ML Kit • $conn)"
+                    } else {
+                        "Disabled"
+                    },
+                    color = if (state.youtubeGuardEnabled) AccentEmerald else DangerCrimson,
                     style = MaterialTheme.typography.bodyMedium
                 )
+                Text(
+                    text = "${formatMmSs(usedSecs)} / ${formatMmSs(limitSecs)} used" +
+                        if (budgetStatus.blockingActive) " • CAP REACHED" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (budgetStatus.blockingActive) DangerCrimson else MaterialTheme.colorScheme.onSurface
+                )
+                LinearProgressIndicator(progress = { ytProgress }, modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = if (budgetStatus.resetsAt != null) {
+                        "Resets in ${formatHhMmSs(ytResetSecs)}"
+                    } else {
+                        "6h window starts on first unproductive video"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (activePlayback != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(12.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Currently Detected (${if (activePlayback.isPlaying) "Playing" else "Paused"})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AccentAmber
+                                )
+                                VerdictPill(
+                                    isClassifying = activePlayback.isClassifying,
+                                    block = activePlayback.block,
+                                    probability = activePlayback.probability
+                                )
+                            }
+                            Text(
+                                text = activePlayback.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (activePlayback.channelName.isNotBlank()) {
+                                Text(
+                                    text = activePlayback.channelName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    activePlayback.isClassifying -> "Running CatGuard AI..."
+                                    activePlayback.countsTowardTimer -> "Counts toward timer (foreground & background)"
+                                    activePlayback.block == false -> "Allowed (productive) — timer does not advance"
+                                    else -> activePlayback.reason ?: "Detected"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 if (state.youtubeGuardEnabled) {
                     OutlinedButton(onClick = onRequestDisableYoutubeGuard) {
                         Text("Disable Guard (Challenge-gated)")
+                    }
+                }
+            }
+        }
+
+        // Fixed Instagram Reels Limit card (hardcoded 15 / 6h)
+        val reelsStatus = state.reelsStatusAt(nowEpochSec)
+        val reelsProgress = (reelsStatus.used.toFloat() / GuardianStateStore.REELS_HARD_LIMIT.toFloat()).coerceIn(0f, 1f)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Instagram Reels Limit (Fixed)", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${reelsStatus.used} / ${reelsStatus.limit} Reels (6h window)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (reelsStatus.limitReached) DangerCrimson else AccentEmerald
+                    )
+                    Text(
+                        if (reelsStatus.limitReached) "LIMIT REACHED" else "Active",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (reelsStatus.limitReached) DangerCrimson else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LinearProgressIndicator(progress = { reelsProgress }, modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = reelsStatus.resetsAtEpochSec?.let {
+                        "Resets in ${formatHhMmSs((it - nowEpochSec).coerceAtLeast(0L))}"
+                    } ?: "Window starts on first Reel watched",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Hard limit (15 every 6 hours) — cannot be adjusted.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Detected Video History card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Detected Video History", style = MaterialTheme.typography.titleMedium)
+                if (evalLog.isEmpty()) {
+                    Text(
+                        "No detected videos yet. Play a video in YouTube or run a manual check below.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val entries = evalLog.take(25)
+                    entries.forEachIndexed { idx, entry ->
+                        val statusColor = if (entry.block) DangerCrimson else AccentEmerald
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(statusColor.copy(alpha = 0.18f))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (entry.block) "BLOCKED" else "ALLOWED",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor
+                                    )
+                                }
+                                Text(
+                                    text = "AI: ${formatAiProbabilityPercent(entry.score)} • ${formatTimeOfDay(entry.timestampEpochSec)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = entry.title.ifBlank { entry.videoId },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val subline = buildString {
+                                if (entry.channelName.isNotBlank()) {
+                                    append(entry.channelName)
+                                    append(" • ")
+                                }
+                                append(entry.videoId)
+                                if (entry.reason.isNotBlank()) {
+                                    append(" • ")
+                                    append(entry.reason)
+                                }
+                            }
+                            Text(
+                                text = subline,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (idx < entries.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        }
                     }
                 }
             }
@@ -74,25 +327,7 @@ fun YoutubeReelsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Instagram Reels Daily Limit", style = MaterialTheme.typography.titleMedium)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${state.reelsDailyLimit} Reels / day", style = MaterialTheme.typography.bodyMedium)
-                    Text("Watched today: ${state.reelsWatchedToday}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Slider(
-                    value = state.reelsDailyLimit.toFloat(),
-                    onValueChange = { onUpdateReelsLimit(it.toInt()) },
-                    valueRange = 0f..60f
-                )
-            }
-        }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Manual Video Check", style = MaterialTheme.typography.titleMedium)
+                Text("Manual Video Check (Full ONNX AI)", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
@@ -119,26 +354,6 @@ fun YoutubeReelsScreen(
                     enabled = urlInput.isNotBlank() || titleInput.isNotBlank()
                 ) {
                     Text("Evaluate Video")
-                }
-            }
-        }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Recent Evaluations", style = MaterialTheme.typography.titleMedium)
-                if (evalLog.isEmpty()) {
-                    Text("No evaluations yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    evalLog.take(10).forEach { entry ->
-                        Text(
-                            text = "${if (entry.block) "BLOCK" else "ALLOW"} • ${entry.videoId} — ${entry.reason}",
-                            color = if (entry.block) MaterialTheme.colorScheme.error else AccentEmerald,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
                 }
             }
         }

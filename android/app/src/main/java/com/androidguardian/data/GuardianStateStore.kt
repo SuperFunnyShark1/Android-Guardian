@@ -9,100 +9,163 @@ import uniffi.guardian_bridge.hmacSignHex
 import uniffi.guardian_bridge.hmacVerify
 import uniffi.guardian_bridge.ytBudgetDefaultJson
 import java.io.File
-import java.time.LocalDate
+
+data class ReelsWindowStatus(
+    val used: Int,
+    val limit: Int,
+    val windowStartedAtEpochSec: Long?,
+    val resetsAtEpochSec: Long?,
+    val limitReached: Boolean
+)
 
 data class GuardianState(
     val blockedPackages: List<String>,
     val blockedDomains: List<String>,
     val youtubeGuardEnabled: Boolean,
-    val reelsDailyLimit: Int,
-    val reelsWatchedToday: Int,
-    val reelsDayKey: String,
+    val reelsWatchedInWindow: Int,
+    val reelsWindowStartedAtEpochSec: Long?,
     val pausedUntilEpochSec: Long?,
     val youtubeBudgetJson: String
 ) {
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
+
+    fun reelsStatusAt(nowEpochSec: Long): ReelsWindowStatus {
+        val start = reelsWindowStartedAtEpochSec
+        val windowActive = start != null &&
+            nowEpochSec >= start &&
+            (nowEpochSec - start) < GuardianStateStore.REELS_WINDOW_SECS
+        val used = if (windowActive) reelsWatchedInWindow.coerceAtLeast(0) else 0
+        val effectiveStart = if (windowActive) start else null
+        val resetsAt = effectiveStart?.let { it + GuardianStateStore.REELS_WINDOW_SECS }
+        return ReelsWindowStatus(
+            used = used,
+            limit = GuardianStateStore.REELS_HARD_LIMIT,
+            windowStartedAtEpochSec = effectiveStart,
+            resetsAtEpochSec = resetsAt,
+            limitReached = used >= GuardianStateStore.REELS_HARD_LIMIT
+        )
+    }
+
+    fun recordReelWatched(nowEpochSec: Long): GuardianState {
+        val current = reelsStatusAt(nowEpochSec)
+        return if (current.windowStartedAtEpochSec == null) {
+            copy(
+                reelsWatchedInWindow = 1,
+                reelsWindowStartedAtEpochSec = nowEpochSec
+            )
+        } else {
+            copy(
+                reelsWatchedInWindow = current.used + 1,
+                reelsWindowStartedAtEpochSec = current.windowStartedAtEpochSec
+            )
+        }
+    }
 }
 
 class GuardianStateStore(private val context: Context) {
+    private val lock = Any()
     private val keyFile = File(context.filesDir, "guardian.key")
     private val stateFile = File(context.filesDir, "guardian_state.json")
 
-    private fun getOrCreateKeyHex(): String {
+    private fun getOrCreateKeyHexLocked(): String {
         if (keyFile.exists()) {
             val existing = keyFile.readText().trim()
             if (existing.length == 64) return existing
         }
         val key = hmacGenerateKeyHex()
-        keyFile.writeText(key)
+        atomicWriteText(keyFile, key)
         return key
     }
 
-    fun load(): GuardianState {
-        val today = LocalDate.now().toString()
+    fun load(): GuardianState = synchronized(lock) {
         if (!stateFile.exists()) {
-            return defaultState(today)
+            return@synchronized defaultState()
         }
-        return runCatching {
+        return@synchronized runCatching {
             val envelope = JSONObject(stateFile.readText())
             val payload = envelope.getString("payload")
             val tag = envelope.getString("hmac")
-            val key = getOrCreateKeyHex()
+            val key = getOrCreateKeyHexLocked()
             if (!hmacVerify(key, payload, tag)) {
                 // Fail-closed: restore strict default state if tampered
-                return@runCatching defaultState(today)
+                return@runCatching defaultState()
             }
             val obj = JSONObject(payload)
-            val storedDay = obj.optString("reels_day_key", today)
-            val watchedToday = if (storedDay == today) obj.optInt("reels_watched_today", 0) else 0
+            val loadedPackages = obj.optJSONArray("blocked_packages").toStringList()
+            val enforcedPackages = enforcePermanentPackages(loadedPackages)
+            val windowStarted = if (obj.isNull("reels_window_started_at") || !obj.has("reels_window_started_at")) {
+                null
+            } else {
+                obj.optLong("reels_window_started_at")
+            }
+            val watchedInWindow = if (windowStarted != null) {
+                obj.optInt("reels_watched_in_window", 0).coerceAtLeast(0)
+            } else {
+                0
+            }
             GuardianState(
-                blockedPackages = obj.optJSONArray("blocked_packages").toStringList(),
+                blockedPackages = enforcedPackages,
                 blockedDomains = obj.optJSONArray("blocked_domains").toStringList(),
                 youtubeGuardEnabled = obj.optBoolean("youtube_guard_enabled", true),
-                reelsDailyLimit = obj.optInt("reels_daily_limit", 15).coerceAtLeast(0),
-                reelsWatchedToday = watchedToday,
-                reelsDayKey = today,
+                reelsWatchedInWindow = watchedInWindow,
+                reelsWindowStartedAtEpochSec = windowStarted,
                 pausedUntilEpochSec = if (obj.isNull("paused_until")) null else obj.optLong("paused_until"),
                 youtubeBudgetJson = obj.optString("youtube_budget_json", ytBudgetDefaultJson())
             )
-        }.getOrElse { defaultState(today) }
+        }.getOrElse { defaultState() }
     }
 
-    fun save(state: GuardianState) {
+    fun save(state: GuardianState) = synchronized(lock) {
+        val enforcedState = state.copy(
+            blockedPackages = enforcePermanentPackages(state.blockedPackages)
+        )
         val payloadObj = JSONObject().apply {
-            put("blocked_packages", JSONArray(state.blockedPackages))
-            put("blocked_domains", JSONArray(state.blockedDomains))
-            put("youtube_guard_enabled", state.youtubeGuardEnabled)
-            put("reels_daily_limit", state.reelsDailyLimit)
-            put("reels_watched_today", state.reelsWatchedToday)
-            put("reels_day_key", state.reelsDayKey)
-            if (state.pausedUntilEpochSec != null) {
-                put("paused_until", state.pausedUntilEpochSec)
+            put("blocked_packages", JSONArray(enforcedState.blockedPackages))
+            put("blocked_domains", JSONArray(enforcedState.blockedDomains))
+            put("youtube_guard_enabled", enforcedState.youtubeGuardEnabled)
+            put("reels_watched_in_window", enforcedState.reelsWatchedInWindow.coerceAtLeast(0))
+            if (enforcedState.reelsWindowStartedAtEpochSec != null) {
+                put("reels_window_started_at", enforcedState.reelsWindowStartedAtEpochSec)
+            } else {
+                put("reels_window_started_at", JSONObject.NULL)
+            }
+            if (enforcedState.pausedUntilEpochSec != null) {
+                put("paused_until", enforcedState.pausedUntilEpochSec)
             } else {
                 put("paused_until", JSONObject.NULL)
             }
-            put("youtube_budget_json", state.youtubeBudgetJson)
+            put("youtube_budget_json", enforcedState.youtubeBudgetJson)
         }
         val payload = payloadObj.toString()
-        val key = getOrCreateKeyHex()
+        val key = getOrCreateKeyHexLocked()
         val tag = hmacSignHex(key, payload)
         val envelope = JSONObject().apply {
             put("payload", payload)
             put("hmac", tag)
         }
-        stateFile.writeText(envelope.toString())
+        atomicWriteText(stateFile, envelope.toString())
     }
 
-    private fun defaultState(today: String): GuardianState {
+    private fun atomicWriteText(target: File, text: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun defaultState(): GuardianState {
         val def = JSONObject(defaultConfigJson())
+        val defaultPkgs = def.optJSONArray("blocked_packages").toStringList()
         return GuardianState(
-            blockedPackages = def.optJSONArray("blocked_packages").toStringList(),
+            blockedPackages = enforcePermanentPackages(defaultPkgs),
             blockedDomains = def.optJSONArray("blocked_domains").toStringList(),
             youtubeGuardEnabled = def.optBoolean("youtube_guard_enabled", true),
-            reelsDailyLimit = def.optInt("reels_daily_limit", 15),
-            reelsWatchedToday = 0,
-            reelsDayKey = today,
+            reelsWatchedInWindow = 0,
+            reelsWindowStartedAtEpochSec = null,
             pausedUntilEpochSec = null,
             youtubeBudgetJson = ytBudgetDefaultJson()
         )
@@ -111,5 +174,20 @@ class GuardianStateStore(private val context: Context) {
     private fun JSONArray?.toStringList(): List<String> {
         if (this == null) return emptyList()
         return List(length()) { i -> optString(i) }.filter { it.isNotBlank() }
+    }
+
+    companion object {
+        const val REELS_HARD_LIMIT = 15
+        const val REELS_WINDOW_SECS = 6L * 3600L
+
+        val PERMANENT_BLOCKED_PACKAGES: List<String> = listOf(
+            "com.zhiliaoapp.musically", // TikTok (Global)
+            "com.ss.android.ugc.trill", // TikTok (Asia)
+            "com.twitter.android",      // X / Twitter
+            "com.reddit.frontpage"      // Reddit
+        )
+
+        fun enforcePermanentPackages(packages: List<String>): List<String> =
+            (PERMANENT_BLOCKED_PACKAGES + packages.map { it.trim().lowercase() }.filter { it.isNotBlank() }).distinct()
     }
 }

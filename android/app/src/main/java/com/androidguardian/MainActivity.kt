@@ -1,7 +1,9 @@
 package com.androidguardian
 
 import android.content.ComponentCallbacks2
+import android.content.ComponentName
 import android.os.Bundle
+import android.service.notification.NotificationListenerService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -24,11 +26,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.androidguardian.data.GuardianRepository
+import com.androidguardian.service.GuardianNotificationListenerService
 import com.androidguardian.ui.GuardianViewModel
 import com.androidguardian.ui.screens.BlocklistScreen
 import com.androidguardian.ui.screens.ChallengeRunnerScreen
@@ -36,26 +41,31 @@ import com.androidguardian.ui.screens.DashboardScreen
 import com.androidguardian.ui.screens.OnboardingScreen
 import com.androidguardian.ui.screens.YoutubeReelsScreen
 import com.androidguardian.ui.theme.AndroidGuardianTheme
-import com.androidguardian.youtube.MlKitCatGuardPipeline
+import kotlinx.coroutines.delay
 
 private data class NavTab(val label: String, val icon: ImageVector)
 
 class MainActivity : ComponentActivity() {
     private val viewModel: GuardianViewModel by viewModels()
-    private val catGuardPipeline: MlKitCatGuardPipeline by lazy {
-        MlKitCatGuardPipeline(applicationContext)
-    }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            catGuardPipeline.trimMemory()
+            GuardianRepository.getInstance(applicationContext).trimMemory()
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        catGuardPipeline.close()
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshFromDisk()
+        viewModel.refreshServicePermissions()
+        if (GuardianRepository.isNotificationListenerEnabled(this)) {
+            runCatching {
+                NotificationListenerService.requestRebind(
+                    ComponentName(this, GuardianNotificationListenerService::class.java)
+                )
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,11 +82,25 @@ class MainActivity : ComponentActivity() {
         setContent {
             AndroidGuardianTheme {
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+                var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+
                 val state by viewModel.state.collectAsState()
                 val challenge by viewModel.challenge.collectAsState()
                 val evalLog by viewModel.evalLog.collectAsState()
+                val activePlayback by viewModel.activePlayback.collectAsState()
+                val notificationAccessGranted by viewModel.notificationAccessGranted.collectAsState()
+                val notificationListenerConnected by viewModel.notificationListenerConnected.collectAsState()
+                val accessibilityAccessGranted by viewModel.accessibilityAccessGranted.collectAsState()
+                val accessibilityConnected by viewModel.accessibilityConnected.collectAsState()
                 val banner by viewModel.bannerMessage.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
+
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        delay(1_000L)
+                        nowEpochSec = System.currentTimeMillis() / 1000L
+                    }
+                }
 
                 LaunchedEffect(banner) {
                     if (banner != null) {
@@ -88,6 +112,8 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(selectedTab) {
                     viewModel.checkChallengeExpiry()
                 }
+
+                val budgetStatus = viewModel.budgetStatusAt(nowEpochSec)
 
                 Scaffold(
                     snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -105,31 +131,30 @@ class MainActivity : ComponentActivity() {
                     }
                 ) { innerPadding ->
                     Box(modifier = Modifier.padding(innerPadding)) {
-                        val now = viewModel.nowEpochSec()
                         when (selectedTab) {
                             0 -> DashboardScreen(
                                 state = state,
-                                budgetStatus = viewModel.currentBudgetStatus(),
-                                nowEpochSec = now,
+                                budgetStatus = budgetStatus,
+                                nowEpochSec = nowEpochSec,
+                                activePlayback = activePlayback,
+                                evalLog = evalLog,
+                                notificationAccessGranted = notificationAccessGranted,
+                                notificationListenerConnected = notificationListenerConnected,
                                 onRequestPause = {
                                     viewModel.startChallenge("pause", "15", "Pause protection 15m")
                                     selectedTab = 2
                                 },
-                                onActivateOverride = { viewModel.activateYoutubeOverride(it) }
+                                onActivateOverride = { viewModel.activateYoutubeOverride(it) },
+                                onOpenYoutubeHistory = { selectedTab = 3 }
                             )
                             1 -> BlocklistScreen(
                                 state = state,
-                                onTogglePackage = { viewModel.toggleBlockedPackage(it) },
                                 onAddCustomPackage = { viewModel.addCustomPackage(it) },
-                                onAddDomain = { viewModel.addBlockedDomain(it) },
-                                onRequestRemoveDomain = { domain ->
-                                    viewModel.startChallenge("remove_domain", domain, "Remove $domain")
-                                    selectedTab = 2
-                                }
+                                onAddDomain = { viewModel.addBlockedDomain(it) }
                             )
                             2 -> ChallengeRunnerScreen(
                                 challenge = challenge,
-                                nowEpochSec = now,
+                                nowEpochSec = nowEpochSec,
                                 devSkipEnabled = viewModel.devSkipEnabled,
                                 onSubmitTyped = { viewModel.submitTypedSegment(it) },
                                 onSubmitSpoken = { t, d -> viewModel.submitSpokenTranscript(t, d) },
@@ -143,15 +168,24 @@ class MainActivity : ComponentActivity() {
                             )
                             3 -> YoutubeReelsScreen(
                                 state = state,
+                                budgetStatus = budgetStatus,
+                                nowEpochSec = nowEpochSec,
                                 evalLog = evalLog,
+                                activePlayback = activePlayback,
+                                notificationAccessGranted = notificationAccessGranted,
+                                notificationListenerConnected = notificationListenerConnected,
                                 onRequestDisableYoutubeGuard = {
                                     viewModel.startChallenge("disable_youtube_guard", "", "Disable YouTube Guard")
                                     selectedTab = 2
                                 },
-                                onManualCheck = { u, t, d -> viewModel.evaluateYoutubeManual(u, t, d) },
-                                onUpdateReelsLimit = { viewModel.updateReelsDailyLimit(it) }
+                                onManualCheck = { u, t, d -> viewModel.evaluateYoutubeManual(u, t, d) }
                             )
-                            4 -> OnboardingScreen()
+                            4 -> OnboardingScreen(
+                                accessibilityAccessGranted = accessibilityAccessGranted,
+                                accessibilityConnected = accessibilityConnected,
+                                notificationAccessGranted = notificationAccessGranted,
+                                notificationListenerConnected = notificationListenerConnected
+                            )
                         }
                     }
                 }

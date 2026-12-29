@@ -1,39 +1,36 @@
 package com.androidguardian.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.androidguardian.challenge.ExternalProof
 import com.androidguardian.challenge.HmacStubExternalProofVerifier
 import com.androidguardian.challenge.ProofVerificationResult
+import com.androidguardian.data.ActiveYoutubePlayback
+import com.androidguardian.data.EvalLogEntry
+import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
-import com.androidguardian.data.GuardianStateStore
+import com.androidguardian.youtube.FetchedVideoMeta
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.guardian_bridge.BudgetStatusDto
-import uniffi.guardian_bridge.CatGuardVerdictDto
-import uniffi.guardian_bridge.catguardClassifyVideo
 import uniffi.guardian_bridge.challengeAdvanceJson
 import uniffi.guardian_bridge.challengeDevSkipEnabled
 import uniffi.guardian_bridge.challengeInactivityTimeoutSecs
 import uniffi.guardian_bridge.challengeStartSessionJson
 import uniffi.guardian_bridge.extractYtVideoId
 import uniffi.guardian_bridge.hmacGenerateKeyHex
+import uniffi.guardian_bridge.isValidYtVideoId
 import uniffi.guardian_bridge.normalizeDomainStr
 import uniffi.guardian_bridge.verifySpokenQuoteJson
 import uniffi.guardian_bridge.ytBudgetActivateOverride
 import uniffi.guardian_bridge.ytBudgetStatus
-
-data class EvalLogEntry(
-    val videoId: String,
-    val title: String,
-    val block: Boolean,
-    val reason: String,
-    val score: Float,
-    val timestampEpochSec: Long
-)
 
 data class ActiveChallengeState(
     val sessionId: String,
@@ -56,15 +53,26 @@ data class ActiveChallengeState(
 )
 
 class GuardianViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = GuardianStateStore(application)
-    private val _state = MutableStateFlow(store.load())
-    val state: StateFlow<GuardianState> = _state.asStateFlow()
+    private val repository = GuardianRepository.getInstance(application)
+
+    val state: StateFlow<GuardianState> = repository.state
+    val evalLog: StateFlow<List<EvalLogEntry>> = repository.evalHistory
+    val activePlayback: StateFlow<ActiveYoutubePlayback?> = repository.activePlayback
+    val notificationListenerConnected: StateFlow<Boolean> = repository.notificationListenerConnected
+    val accessibilityConnected: StateFlow<Boolean> = repository.accessibilityConnected
+
+    private val _notificationAccessGranted = MutableStateFlow(
+        GuardianRepository.isNotificationListenerEnabled(application)
+    )
+    val notificationAccessGranted: StateFlow<Boolean> = _notificationAccessGranted.asStateFlow()
+
+    private val _accessibilityAccessGranted = MutableStateFlow(
+        GuardianRepository.isAccessibilityServiceEnabled(application)
+    )
+    val accessibilityAccessGranted: StateFlow<Boolean> = _accessibilityAccessGranted.asStateFlow()
 
     private val _challenge = MutableStateFlow<ActiveChallengeState?>(null)
     val challenge: StateFlow<ActiveChallengeState?> = _challenge.asStateFlow()
-
-    private val _evalLog = MutableStateFlow<List<EvalLogEntry>>(emptyList())
-    val evalLog: StateFlow<List<EvalLogEntry>> = _evalLog.asStateFlow()
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
@@ -100,8 +108,22 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun nowEpochSec(): Long = System.currentTimeMillis() / 1000L
 
-    fun currentBudgetStatus(): BudgetStatusDto =
-        ytBudgetStatus(_state.value.youtubeBudgetJson, nowEpochSec().toULong())
+    fun budgetStatusAt(nowEpochSec: Long): BudgetStatusDto =
+        ytBudgetStatus(state.value.youtubeBudgetJson, nowEpochSec.toULong())
+
+    fun refreshFromDisk() {
+        repository.refreshFromDisk()
+    }
+
+    fun refreshServicePermissions() {
+        val app = getApplication<Application>()
+        _notificationAccessGranted.value = GuardianRepository.isNotificationListenerEnabled(app)
+        _accessibilityAccessGranted.value = GuardianRepository.isAccessibilityServiceEnabled(app)
+    }
+
+    fun trimMemory() {
+        repository.trimMemory()
+    }
 
     fun clearBanner() {
         _bannerMessage.value = null
@@ -110,25 +132,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     fun addBlockedDomain(raw: String) {
         runCatching { normalizeDomainStr(raw) }
             .onSuccess { norm ->
-                val cur = _state.value
+                val cur = state.value
                 if (!cur.blockedDomains.contains(norm)) {
-                    updateState(cur.copy(blockedDomains = cur.blockedDomains + norm))
-                    _bannerMessage.value = "Blocked domain: $norm"
+                    repository.mutateState { it.copy(blockedDomains = (it.blockedDomains + norm).distinct()) }
+                    _bannerMessage.value = "Permanently blocked domain: $norm"
                 } else {
                     _bannerMessage.value = "Already blocked: $norm"
                 }
             }
             .onFailure { _bannerMessage.value = "Invalid domain: ${it.message}" }
-    }
-
-    fun toggleBlockedPackage(pkg: String) {
-        val cur = _state.value
-        val next = if (cur.blockedPackages.contains(pkg)) {
-            cur.blockedPackages - pkg
-        } else {
-            cur.blockedPackages + pkg
-        }
-        updateState(cur.copy(blockedPackages = next))
     }
 
     fun addCustomPackage(pkg: String) {
@@ -137,23 +149,20 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             _bannerMessage.value = "Enter a valid package name (e.g. com.example.app)"
             return
         }
-        val cur = _state.value
+        val cur = state.value
         if (!cur.blockedPackages.contains(clean)) {
-            updateState(cur.copy(blockedPackages = cur.blockedPackages + clean))
-            _bannerMessage.value = "Added package: $clean"
+            repository.mutateState { it.copy(blockedPackages = (it.blockedPackages + clean).distinct()) }
+            _bannerMessage.value = "Permanently blocked app: $clean"
+        } else {
+            _bannerMessage.value = "Already blocked: $clean"
         }
-    }
-
-    fun updateReelsDailyLimit(limit: Int) {
-        val cur = _state.value
-        updateState(cur.copy(reelsDailyLimit = limit.coerceIn(0, 200)))
     }
 
     fun activateYoutubeOverride(urlOrId: String) {
         runCatching {
-            ytBudgetActivateOverride(_state.value.youtubeBudgetJson, urlOrId, nowEpochSec().toULong())
+            ytBudgetActivateOverride(state.value.youtubeBudgetJson, urlOrId, nowEpochSec().toULong())
         }.onSuccess { updated ->
-            updateState(_state.value.copy(youtubeBudgetJson = updated.updatedBudgetJson))
+            repository.mutateState { it.copy(youtubeBudgetJson = updated.updatedBudgetJson) }
             _bannerMessage.value = "1-video override activated (4-day cooldown started)."
         }.onFailure {
             _bannerMessage.value = "Override failed: ${it.message}"
@@ -161,39 +170,59 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun evaluateYoutubeManual(urlOrId: String, title: String, description: String) {
-        val videoId = extractYtVideoId(urlOrId) ?: urlOrId.trim().take(11)
-        val rulesToml = runCatching {
-            getApplication<Application>().assets.open("rules.toml").bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-        runCatching<CatGuardVerdictDto> {
-            catguardClassifyVideo(
-                rulesToml = rulesToml,
-                videoId = videoId,
-                channelId = "manual",
-                title = title.ifBlank { urlOrId },
-                description = description,
-                detectedLanguage = null,
-                translatedTitle = null,
-                translatedDescription = null,
-                decisionThreshold = 0.60f
-            )
-        }.onSuccess { verdict ->
-            val entry = EvalLogEntry(
-                videoId = videoId,
-                title = title.ifBlank { videoId },
-                block = verdict.block,
-                reason = verdict.matchedRule ?: verdict.reason,
-                score = verdict.score,
-                timestampEpochSec = nowEpochSec()
-            )
-            _evalLog.value = listOf(entry) + _evalLog.value.take(24)
-            _bannerMessage.value = if (verdict.block) {
-                "BLOCKED ($videoId): ${entry.reason}"
-            } else {
-                "ALLOWED ($videoId): ${entry.reason}"
+        viewModelScope.launch {
+            val trimmedInput = urlOrId.trim()
+            val extractedId = extractYtVideoId(trimmedInput)
+                ?: trimmedInput.takeIf { isValidYtVideoId(it) }
+            var thumbBitmap: Bitmap? = null
+
+            runCatching {
+                val fetchedMeta = if (extractedId != null) {
+                    repository.innerTubeClient.fetchMetadata(extractedId).getOrNull()
+                } else {
+                    null
+                }
+                if (extractedId != null) {
+                    val bytes = repository.innerTubeClient.fetchThumbnailBytes(extractedId)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        thumbBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                }
+
+                val effectiveId = extractedId ?: trimmedInput.ifBlank { "manual" }.take(24)
+                val effectiveTitle = title.trim().ifBlank { fetchedMeta?.title.orEmpty() }.ifBlank { trimmedInput }
+                val effectiveDesc = description.trim().ifBlank { fetchedMeta?.description.orEmpty() }
+                val meta = FetchedVideoMeta(
+                    videoId = effectiveId,
+                    title = effectiveTitle,
+                    description = effectiveDesc,
+                    channelId = fetchedMeta?.channelId?.ifBlank { "manual" } ?: "manual",
+                    channelName = fetchedMeta?.channelName.orEmpty(),
+                    durationSec = fetchedMeta?.durationSec
+                )
+                val verdict = repository.catGuardPipeline.evaluate(meta, thumbBitmap)
+                val entry = EvalLogEntry(
+                    videoId = effectiveId,
+                    title = meta.title.ifBlank { effectiveId },
+                    channelName = meta.channelName,
+                    block = verdict.block,
+                    reason = verdict.matchedRule ?: verdict.reason,
+                    score = verdict.score,
+                    timestampEpochSec = nowEpochSec(),
+                    source = "Manual"
+                )
+                repository.recordEval(entry)
+                val pct = "%.1f%%".format((verdict.score * 100f).coerceIn(0f, 100f))
+                _bannerMessage.value = if (verdict.block) {
+                    "BLOCKED ($pct AI): ${entry.title}"
+                } else {
+                    "ALLOWED ($pct AI): ${entry.title}"
+                }
+            }.onFailure {
+                _bannerMessage.value = "Evaluation error: ${it.message}"
             }
-        }.onFailure {
-            _bannerMessage.value = "Evaluation error: ${it.message}"
+
+            runCatching { thumbBitmap?.recycle() }
         }
     }
 
@@ -305,22 +334,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun applyUnlockedAction(kind: String, targetValue: String) {
-        val cur = _state.value
-        val next = when (kind) {
+        when (kind) {
             "pause" -> {
                 val mins = targetValue.toLongOrNull() ?: 15L
-                cur.copy(pausedUntilEpochSec = nowEpochSec() + mins * 60L)
+                repository.mutateState { it.copy(pausedUntilEpochSec = nowEpochSec() + mins * 60L) }
             }
-            "remove_domain" -> cur.copy(blockedDomains = cur.blockedDomains - targetValue)
-            "disable_youtube_guard" -> cur.copy(youtubeGuardEnabled = false)
-            else -> cur
+            "disable_youtube_guard" -> {
+                repository.mutateState { it.copy(youtubeGuardEnabled = false) }
+            }
         }
-        updateState(next)
-    }
-
-    private fun updateState(next: GuardianState) {
-        _state.value = next
-        store.save(next)
     }
 
     private fun parseSessionView(
