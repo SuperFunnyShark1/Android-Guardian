@@ -51,8 +51,30 @@ Last updated: 2026-12-28
 | Phase B — Emulator Smoke Test | BLOCKED | Added `GuardianBridgeInstrumentedTest.kt` ready for `Galaxy_S25_FE_API36`; execution blocked because `C:\Users\max\AppData\Local\Android\Sdk` is empty (`adb`/`emulator`/NDK/API 36 image not installed). |
 | Phase C — Jetpack Compose UI | DONE (build/screenshot BLOCKED on SDK) | Dark theme + Serious Serif quote typography, HMAC-sealed `GuardianStateStore`, `GuardianViewModel`, all 5 screens (`DashboardScreen`, `BlocklistScreen`, `ChallengeRunnerScreen` with ExoPlayer + no-paste toolbar + SpeechRecognizer offline preference, `YoutubeReelsScreen`, `OnboardingScreen`), and `MainActivity`. |
 | Phase D — Background Guards & ML Kit | DONE (Gradle test BLOCKED on SDK) | Added scoped `accessibility_service_config.xml`, `ReelsScrollTracker` + `GuardianAccessibilityService`, `GuardianNotificationListenerService` + `YouTubeMediaTracker`, `InnerTubeClient`, `MlKitCatGuardPipeline`, plus JVM tests `ReelsScrollTrackerTest` & `InnerTubeParserTest`. |
-| Phase E — Simulation Script & Bloat Audit | IN_PROGRESS | Next atomic step |
-| Phase F — Extra Android Challenges | PENDING | Optional after A–E |
+| Phase E — Simulation Script & Bloat Audit | DONE (emulator run BLOCKED on SDK) | Added `scripts/sim_test.ps1`. Final `cargo test --workspace -q`: **48 passed, 0 failed**. Forbidden-reference audit: **zero code/dependency matches** (only exclusion comments). |
+| Phase F — Extra Android Challenges | DEFERRED | Optional after A–E emulator runs are unblocked |
 
-## Next Atomic Step
-Create `rust/` workspace (`guardian_core`, `guardian_bridge`, `uniffi-bindgen`) with mutually compatible `uniffi = "0.28"` and port all clean platform-agnostic modules from `Desktop Guardian`.
+## Final Summary (Current Host Session)
+- **What passed & is committed on `main`:**
+  - Repo hygiene (`.gitignore`), `PROGRESS.md`, and strictly read-only boundary on `Desktop Guardian`
+  - Modular Rust workspace (`rust/guardian_core`, `rust/guardian_bridge`, `rust/uniffi-bindgen`) with `uniffi = "0.28"`
+  - Real UniFFI Kotlin bindings generated (`android/app/src/main/java/uniffi/guardian_bridge/guardian_bridge.kt`, 74,784 B)
+  - **`cargo test --workspace -q`: 48 passed, 0 failed** (42 unit tests + 6 Android-contract integration tests)
+  - Portable assets copied (`challenges.json`, `audio_manifest.json`, `rules.toml`, `tokenizer.json`, adapted `bundle.json` with `mlkit`, `reels_selectors.json`)
+  - `scripts/sync_assets.ps1` verified **398/398 audio OGG clips (55.06 MB)** and **2/2 local ONNX models** (`text_encoder.onnx` 86.80 MB, `thumbnail_cnn.onnx` 6.06 MB) into gitignored dirs
+  - Complete Gradle Kotlin DSL Android scaffold (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 28`, dynamic `ndkVersion` + `verifyNdkMatch`, R8/ProGuard rules)
+  - Full dark-mode Jetpack Compose UI (Overview, Blocklist, Challenge Runner with Serious Serif + ExoPlayer + no-paste toolbar + offline-preferred `SpeechRecognizer`, YT/Reels, Onboarding/Setup)
+  - Scoped background guards (`accessibility_service_config.xml`, `GuardianAccessibilityService`, `ReelsScrollTracker`, `GuardianNotificationListenerService`, `YouTubeMediaTracker`), `InnerTubeClient`, `MlKitCatGuardPipeline`, JVM tests (`ReelsScrollTrackerTest`, `InnerTubeParserTest`), instrumented test (`GuardianBridgeInstrumentedTest`), `scripts/build_rust_android.ps1`, and `scripts/sim_test.ps1`
+- **APK size & idle PSS:** Not yet measured — `C:\Users\max\AppData\Local\Android\Sdk` is empty (no NDK, `adb`, `emulator`, or `Galaxy_S25_FE_API36` AVD installed).
+- **Known gaps / unblocked next steps once Android SDK/NDK/AVD are installed:**
+  1. Open Android Studio SDK Manager -> install `platform-tools`, `platforms;android-36`, `build-tools`, `ndk;27.2.12479018` (or latest), `emulator`, and create AVD `Galaxy_S25_FE_API36`.
+  2. Run `powershell -ExecutionPolicy Bypass -File scripts/build_rust_android.ps1` (builds `arm64-v8a` + `x86_64` `.so` with 16 KB alignment & checks `llvm-readelf`).
+  3. Run `gradle` / Android Studio `assembleDebug`, `testDebugUnitTest`, and `connectedDebugAndroidTest` (no `gradlew.bat` wrapper checked in yet; generate via `gradle wrapper` or Android Studio).
+  4. Run `powershell -ExecutionPolicy Bypass -File scripts/sim_test.ps1` to capture real APK size, `PAGE_SIZE`, idle PSS MB, wake-lock check, and logcat audit.
+  5. Optional Phase F (Cloze recall, `TYPE_STEP_COUNTER` step-gate, NFC/QR `ExternalProofVerifier`, opt-in Device Admin) and plugging ONNX Runtime Mobile into `VideoClassifier` using the verified local `.onnx` models.
+- **Physical Galaxy S25 FE checklist (DEFERRED):**
+  - Developer Options -> USB Debugging
+  - One UI battery sleep / "Never auto sleeping apps"
+  - `arm64-v8a` live test & 16 KB runtime check
+  - Offline `SpeechRecognizer` (`EXTRA_PREFER_OFFLINE`) accuracy
+  - Live Instagram Reels view IDs vs `android/app/src/main/assets/reels_selectors.json`
