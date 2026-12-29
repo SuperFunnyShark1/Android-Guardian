@@ -15,15 +15,19 @@ use guardian_core::hmac_util::{compute_hmac_hex, generate_key, verify_hmac_hex};
 use guardian_core::keywords::normalize_keyword;
 use guardian_core::list_import::parse_import_stream;
 use guardian_core::quote_challenge::{
-    AdvanceOutcome, AudioManifest, QuoteBank, QuoteChallengeManager, RecentQuoteHistory,
-    StepSubmission, ENABLE_DEV_SKIP, SESSION_INACTIVITY_TIMEOUT_SECS,
+    days_from_civil, select_quote_of_the_day_index, AdvanceOutcome, AudioManifest, QuoteBank,
+    QuoteChallengeManager, RecentQuoteHistory, StepSubmission, ENABLE_DEV_SKIP,
+    SESSION_INACTIVITY_TIMEOUT_SECS,
 };
 use guardian_core::schema::{unix_now_secs, BlocklistConfig, StandDownMode, StandDownState};
 use guardian_core::speech_verify::{verify_spoken_quote, SpeechVerifyConfig, TranscriptionOutput};
-use guardian_core::url_path::{normalize_url_path, url_matches_path_rule};
+use guardian_core::url_path::{
+    hidden_default_url_paths, is_hidden_default_url_path, normalize_url_path, url_matches_path_rule,
+};
 use guardian_core::youtube::{
-    extract_youtube_video_id, is_valid_youtube_video_id, parse_youtube_video_id_or_url,
-    YoutubeBudgetStatus, YoutubeWatchBudget,
+    expand_effective_blocked_domains, extract_youtube_video_id, is_valid_youtube_video_id,
+    is_youtube_proxy_host, is_youtube_proxy_url, parse_youtube_video_id_or_url,
+    YoutubeBudgetStatus, YoutubeWatchBudget, YOUTUBE_INFRA_DOMAINS, YOUTUBE_PROXY_DOMAINS,
 };
 
 uniffi::setup_scaffolding!();
@@ -116,6 +120,19 @@ pub fn url_matches_path(candidate_url: String, rule: String) -> bool {
 }
 
 #[uniffi::export]
+pub fn hidden_default_url_paths_list() -> Vec<String> {
+    hidden_default_url_paths()
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn is_hidden_default_url_path_str(path: String) -> bool {
+    is_hidden_default_url_path(&path)
+}
+
+#[uniffi::export]
 pub fn parse_bulk_domains_json(raw: String, max_domains: u32) -> String {
     let existing = BTreeSet::new();
     match parse_import_stream(
@@ -155,6 +172,40 @@ pub fn extract_yt_video_id(raw_url: String) -> Option<String> {
 #[uniffi::export]
 pub fn parse_yt_video_id_or_url(raw: String) -> Result<String, GuardianBridgeError> {
     parse_youtube_video_id_or_url(&raw).map_err(err_invalid)
+}
+
+#[uniffi::export]
+pub fn is_yt_proxy_url(raw_url: String) -> bool {
+    is_youtube_proxy_url(&raw_url)
+}
+
+#[uniffi::export]
+pub fn is_yt_proxy_host(host: String) -> bool {
+    is_youtube_proxy_host(&host)
+}
+
+#[uniffi::export]
+pub fn expand_blocked_domains(
+    user_domains: Vec<String>,
+    youtube_guard_enabled: bool,
+) -> Vec<String> {
+    expand_effective_blocked_domains(&user_domains, youtube_guard_enabled)
+}
+
+#[uniffi::export]
+pub fn youtube_proxy_domains() -> Vec<String> {
+    YOUTUBE_PROXY_DOMAINS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+#[uniffi::export]
+pub fn youtube_infra_domains() -> Vec<String> {
+    YOUTUBE_INFRA_DOMAINS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -273,6 +324,27 @@ pub fn challenge_bank_quote_count() -> u32 {
 }
 
 #[uniffi::export]
+pub fn qotd_quote_json(
+    year: i32,
+    month: u32,
+    day: u32,
+    offset: i32,
+) -> Result<String, GuardianBridgeError> {
+    let bank = QuoteBank::embedded();
+    let day_num = days_from_civil(year as i64, month, day);
+    let idx = select_quote_of_the_day_index(bank.quotes.len(), day_num, offset as isize)
+        .ok_or_else(|| err_state("quote bank is empty"))?;
+    let quote = &bank.quotes[idx];
+    let val = serde_json::json!({
+        "index": idx,
+        "total_quotes": bank.quotes.len(),
+        "day_num": day_num,
+        "quote": quote,
+    });
+    serde_json::to_string(&val).map_err(err_internal)
+}
+
+#[uniffi::export]
 pub fn challenge_start_session_json(
     action_kind: String,
     target_value: String,
@@ -283,7 +355,7 @@ pub fn challenge_start_session_json(
             let mins = target_value.trim().parse::<u32>().unwrap_or(15);
             ProtectedAction::Pause { minutes: mins }
         }
-        "remove_domain" => ProtectedAction::RemoveDomain {
+        "remove_domain" | "remove_package" => ProtectedAction::RemoveDomain {
             domain: target_value,
         },
         "remove_keyword" => ProtectedAction::RemoveKeyword {

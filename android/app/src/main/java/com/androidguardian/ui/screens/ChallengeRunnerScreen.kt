@@ -8,23 +8,33 @@ import android.os.Build
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -33,21 +43,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.androidguardian.challenge.ClozeChallengeHelper
 import com.androidguardian.challenge.StepGateManager
+import com.androidguardian.data.LoadedArtwork
 import com.androidguardian.ui.ActiveChallengeState
 import com.androidguardian.ui.theme.AccentAmber
 import com.androidguardian.ui.theme.AccentEmerald
+import com.androidguardian.ui.theme.ChBorder
+import com.androidguardian.ui.theme.ChBorderStrong
+import com.androidguardian.ui.theme.ChBtnFill
+import com.androidguardian.ui.theme.ChCrimson
+import com.androidguardian.ui.theme.ChEmber
+import com.androidguardian.ui.theme.ChMuted
+import com.androidguardian.ui.theme.ChSurface
+import com.androidguardian.ui.theme.ChSurfaceDeep
+import com.androidguardian.ui.theme.ChText
 import com.androidguardian.ui.theme.QuoteAttributionStyle
 import com.androidguardian.ui.theme.QuoteInputStyle
 import com.androidguardian.ui.theme.QuotePassageStyle
@@ -69,8 +95,10 @@ private val NoOpTextToolbar = object : TextToolbar {
 @Composable
 fun ChallengeRunnerScreen(
     challenge: ActiveChallengeState?,
+    artwork: LoadedArtwork? = null,
     nowEpochSec: Long,
     devSkipEnabled: Boolean,
+    onAudioListened: () -> Unit = {},
     onSubmitTyped: (String) -> Unit,
     onSubmitSpoken: (String, Long) -> Unit,
     onSkipMicOnce: () -> Unit,
@@ -80,12 +108,15 @@ fun ChallengeRunnerScreen(
     onIssueStubProof: () -> String = { "" }
 ) {
     val context = LocalContext.current
-    var typedInput by remember(challenge?.sessionId, challenge?.currentQuoteIndex, challenge?.currentStepName) {
+    var typedInput by remember(challenge?.sessionId, challenge?.currentQuoteIndex, challenge?.currentStepName, challenge?.currentSegmentIndex) {
         mutableStateOf("")
     }
     var clozeMode by remember(challenge?.sessionId, challenge?.currentQuoteIndex) { mutableStateOf(false) }
     val clozeAnswers = remember(challenge?.sessionId, challenge?.currentQuoteIndex) { mutableStateMapOf<Int, String>() }
     var clozeFeedback by remember(challenge?.sessionId, challenge?.currentQuoteIndex) { mutableStateOf<String?>(null) }
+    var showExplanation by rememberSaveable(challenge?.sessionId, challenge?.currentQuoteIndex) {
+        mutableStateOf(false)
+    }
     var proofInput by remember { mutableStateOf("") }
     var proofFeedback by remember { mutableStateOf<String?>(null) }
     var speechStartMs by remember { mutableStateOf(0L) }
@@ -146,44 +177,146 @@ fun ChallengeRunnerScreen(
         }
 
         val remSecs = (challenge.expiresAtEpochSec - nowEpochSec).coerceAtLeast(0L)
+
+        // Pitch-Black Obsidian Reckoning Banner + Frictionless Step-Back CTA
+        Card(
+            colors = CardDefaults.cardColors(containerColor = ChSurface),
+            border = BorderStroke(1.dp, ChCrimson),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "STOP. THINK. KNOW WHAT YOU ARE DOING.",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = ChCrimson
+                )
+                Text(
+                    text = "Action: ${challenge.actionLabel}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ChText
+                )
+                Button(
+                    onClick = onCancel,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ChBtnFill,
+                        contentColor = ChText
+                    ),
+                    border = BorderStroke(1.dp, ChBorderStrong),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Step Back & Keep Protection")
+                }
+            }
+        }
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 "Quote ${challenge.currentQuoteIndex + 1} / ${challenge.totalQuotes} • ${challenge.quoteCategory}",
                 style = MaterialTheme.typography.labelMedium,
-                color = AccentAmber
+                color = ChEmber
             )
             Text(
                 "Timeout ${remSecs / 60}:${(remSecs % 60).toString().padStart(2, '0')}",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = ChMuted
             )
+        }
+
+        // Persistent Western Public-Domain Painting across ALL steps of the active quote
+        if (artwork != null && !artwork.bitmap.isRecycled) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ChSurface),
+                border = BorderStroke(1.dp, ChBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Image(
+                        bitmap = artwork.bitmap.asImageBitmap(),
+                        contentDescription = artwork.entry.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 160.dp, max = 260.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    Text(
+                        text = "${artwork.entry.title} — ${artwork.entry.artist} (${artwork.entry.year})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ChText
+                    )
+                    if (artwork.entry.significance.isNotBlank()) {
+                        Text(
+                            text = artwork.entry.significance,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ChMuted
+                        )
+                    }
+                }
+            }
         }
 
         // Serious Serif quote passage card (selection disabled)
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = CardDefaults.cardColors(containerColor = ChSurface),
+            border = BorderStroke(1.dp, ChBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             DisableSelection {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(challenge.quoteText, style = QuotePassageStyle)
-                    Text(challenge.quoteAttribution, style = QuoteAttributionStyle)
+                    Text(challenge.quoteText, style = QuotePassageStyle.copy(color = ChText))
+                    Text(challenge.quoteAttribution, style = QuoteAttributionStyle.copy(color = ChEmber))
+                }
+            }
+        }
+
+        if (challenge.quoteExplanation.isNotBlank()) {
+            TextButton(
+                onClick = { showExplanation = !showExplanation },
+                modifier = Modifier.align(Alignment.Start)
+            ) {
+                Text(
+                    if (showExplanation) "Hide Explanation" else "Show Explanation",
+                    color = ChEmber
+                )
+                Icon(
+                    imageVector = if (showExplanation) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = ChEmber
+                )
+            }
+            if (showExplanation) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
+                    border = BorderStroke(1.dp, ChBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = challenge.quoteExplanation,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ChText,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
         }
 
         // Media3 ExoPlayer Ogg Vorbis playback + visual fallback
-        val audioFile = challenge.audioFile
-        val audioAvailable = remember(audioFile) {
-            if (audioFile.isNullOrBlank()) false else runCatching {
-                context.assets.open("audio/$audioFile").use { true }
+        val normalizedAudioPath = remember(challenge.audioFile) {
+            challenge.audioFile?.trimStart('/')?.let { raw ->
+                if (raw.startsWith("audio/")) raw else "audio/$raw"
+            }
+        }
+        val audioAvailable = remember(normalizedAudioPath) {
+            if (normalizedAudioPath.isNullOrBlank()) false else runCatching {
+                context.assets.open(normalizedAudioPath).use { true }
             }.getOrDefault(false)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
-                    if (audioAvailable && audioFile != null) {
-                        player.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///audio/$audioFile")))
+                    if (audioAvailable && normalizedAudioPath != null) {
+                        player.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///$normalizedAudioPath")))
                         player.prepare()
                         player.play()
                     }
@@ -192,105 +325,142 @@ fun ChallengeRunnerScreen(
             ) {
                 Text(if (audioAvailable) "Play / Replay Audio" else "Audio Not Synced")
             }
-            OutlinedButton(onClick = onCancel) {
-                Text("Cancel")
-            }
         }
 
-        // Step input (typing segment / Cloze recall mode)
-        val isSpeakStep = challenge.currentStepName.contains("speak", ignoreCase = true)
-        if (!isSpeakStep) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !clozeMode,
-                    onClick = { clozeMode = false },
-                    label = { Text("Exact Typing") }
+        // Step input: listen_audio / type_segment / speak_quote
+        when (challenge.currentStepName) {
+            "listen_audio" -> {
+                Text(
+                    "Step: Listen to Quote Audio",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ChEmber
                 )
-                FilterChip(
-                    selected = clozeMode,
-                    onClick = { clozeMode = true },
-                    label = { Text("Cloze Recall") }
-                )
-            }
-
-            if (clozeMode) {
-                val puzzle = remember(challenge.quoteText) { ClozeChallengeHelper.buildPuzzle(challenge.quoteText) }
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                Button(
+                    onClick = onAudioListened,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(puzzle.maskedText, style = QuoteInputStyle)
-                        puzzle.blanks.forEach { blank ->
-                            OutlinedTextField(
-                                value = clozeAnswers[blank.index].orEmpty(),
-                                onValueChange = { clozeAnswers[blank.index] = it },
-                                label = { Text("Blank [${blank.index}]") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                val res = ClozeChallengeHelper.verify(puzzle, clozeAnswers)
-                                clozeFeedback = if (res.passed) {
-                                    "All ${res.totalBlanks} blanks matched! Switch to Exact Typing to advance."
-                                } else {
-                                    "Matched ${res.matchedCount}/${res.totalBlanks}. Recheck blanks: ${res.wrongIndices.joinToString(", ")}"
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Check Cloze Recall")
-                        }
-                        clozeFeedback?.let { msg ->
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = AccentEmerald)
-                        }
-                    }
+                    Text("I Listened — Continue")
                 }
-            } else {
-                CompositionLocalProvider(LocalTextToolbar provides NoOpTextToolbar) {
-                    OutlinedTextField(
-                        value = typedInput,
-                        onValueChange = { typedInput = it },
-                        textStyle = QuoteInputStyle,
-                        label = { Text("Type current segment (copy/paste disabled)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3
+            }
+            "speak_quote" -> {
+                Text(
+                    "Step: Speak Quote Aloud",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ChEmber
+                )
+                Button(
+                    onClick = {
+                        speechStartMs = System.currentTimeMillis()
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.ENGLISH.toLanguageTag())
+                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Read the quote aloud")
+                        }
+                        runCatching { speechLauncher.launch(intent) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Speak Quote (Offline Preferred)")
+                }
+                OutlinedButton(
+                    onClick = onSkipMicOnce,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (challenge.micSkipApplied) "Skip Mic Step"
+                        else "Skip Mic (+1 Distinct Quote, once per session)"
                     )
                 }
-                Button(
-                    onClick = { onSubmitTyped(typedInput) },
-                    enabled = typedInput.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Verify Segment")
-                }
             }
-        } else {
-            Button(
-                onClick = {
-                    speechStartMs = System.currentTimeMillis()
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.ENGLISH.toLanguageTag())
-                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Read the quote aloud")
-                    }
-                    runCatching { speechLauncher.launch(intent) }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Speak Quote (Offline Preferred)")
-            }
-            OutlinedButton(
-                onClick = onSkipMicOnce,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            else -> {
                 Text(
-                    if (challenge.micSkipApplied) "Skip Mic Step"
-                    else "Skip Mic (+1 Distinct Quote, once per session)"
+                    "Step: Type Segment ${challenge.currentSegmentIndex + 1} / ${challenge.totalSegments}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ChEmber
                 )
+                challenge.expectedSegmentText?.let { expectedSeg ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
+                        border = BorderStroke(1.dp, ChBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        DisableSelection {
+                            Text(
+                                text = expectedSeg,
+                                style = QuoteInputStyle.copy(color = ChText),
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !clozeMode,
+                        onClick = { clozeMode = false },
+                        label = { Text("Exact Typing") }
+                    )
+                    FilterChip(
+                        selected = clozeMode,
+                        onClick = { clozeMode = true },
+                        label = { Text("Cloze Recall") }
+                    )
+                }
+
+                if (clozeMode) {
+                    val puzzle = remember(challenge.quoteText) { ClozeChallengeHelper.buildPuzzle(challenge.quoteText) }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(puzzle.maskedText, style = QuoteInputStyle)
+                            puzzle.blanks.forEach { blank ->
+                                OutlinedTextField(
+                                    value = clozeAnswers[blank.index].orEmpty(),
+                                    onValueChange = { clozeAnswers[blank.index] = it },
+                                    label = { Text("Blank [${blank.index}]") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    val res = ClozeChallengeHelper.verify(puzzle, clozeAnswers)
+                                    clozeFeedback = if (res.passed) {
+                                        "All ${res.totalBlanks} blanks matched! Switch to Exact Typing to advance."
+                                    } else {
+                                        "Matched ${res.matchedCount}/${res.totalBlanks}. Recheck blanks: ${res.wrongIndices.joinToString(", ")}"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Check Cloze Recall")
+                            }
+                            clozeFeedback?.let { msg ->
+                                Text(msg, style = MaterialTheme.typography.bodySmall, color = AccentEmerald)
+                            }
+                        }
+                    }
+                } else {
+                    CompositionLocalProvider(LocalTextToolbar provides NoOpTextToolbar) {
+                        OutlinedTextField(
+                            value = typedInput,
+                            onValueChange = { typedInput = it },
+                            textStyle = QuoteInputStyle,
+                            label = { Text("Type current segment (copy/paste disabled)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3
+                        )
+                    }
+                    Button(
+                        onClick = { onSubmitTyped(typedInput) },
+                        enabled = typedInput.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Verify Segment")
+                    }
+                }
             }
         }
 

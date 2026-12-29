@@ -38,22 +38,14 @@ data class YouTubeMediaIdentity(
 
 internal object YouTubeIdentityParser {
     private val YOUTUBE_PACKAGES = setOf(
-        "com.google.android.youtube",
-        "app.revanced.android.youtube",
-        "com.vanced.android.youtube"
+        "com.google.android.youtube"
     )
 
-    private val BROWSER_PACKAGES = setOf(
-        "com.android.chrome",
-        "org.mozilla.firefox",
-        "com.sec.android.app.sbrowser",
-        "com.microsoft.emmx",
-        "com.brave.browser"
-    )
+    private val BROWSER_PACKAGES = YouTubeAntiBypassDetector.KNOWN_BROWSER_PACKAGES
 
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
     private val YT_URL_ID_REGEX = Regex(
-        """(?:youtube\.com/(?:watch\?(?:[^#\s]*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})""",
+        """(?:youtube\.com/(?:watch\?(?:[^#\s]*&)?v=|shorts/|live/|embed/|v/|e/)|(?:m\.)?youtu\.be/)([A-Za-z0-9_-]{11})""",
         RegexOption.IGNORE_CASE
     )
 
@@ -280,7 +272,32 @@ class YouTubeMediaTracker(
 
     private fun evaluateSnapshot(controllers: List<MediaController>, deltaSecs: Long) {
         val nowMs = System.currentTimeMillis()
-        val nowSec = nowMs / 1000L
+        val nowSec = repository.effectiveNowEpochSec()
+        val state = repository.state.value
+
+        // Layer 5: Immediately pause & stop playback from any detected YouTube bypass app (ReVanced, NewPipe, LibreTube, etc.)
+        if (state.youtubeGuardEnabled && !state.isPaused(nowSec)) {
+            controllers.forEach { ctrl ->
+                val pkg = ctrl.packageName
+                if (pkg != YOUTUBE_PACKAGE && repository.isPackageBlocked(pkg, nowSec)) {
+                    val playbackState = ctrl.playbackState?.state
+                    if (playbackState == PlaybackState.STATE_PLAYING || playbackState == PlaybackState.STATE_BUFFERING) {
+                        runCatching { ctrl.transportControls.pause() }
+                        runCatching { ctrl.transportControls.stop() }
+                        val toastNow = System.currentTimeMillis()
+                        if (toastNow - lastLimitToastMs >= 3_000L) {
+                            lastLimitToastMs = toastNow
+                            Toast.makeText(
+                                context,
+                                "Blocked YouTube bypass media playback ($pkg)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            }
+        }
+
         val browserHint = repository.latestBrowserYoutubeHint()
         val fgTitleHint = repository.latestForegroundYoutubeTitleHint()?.takeIf {
             (nowMs - it.second) in 0L..15_000L
@@ -344,7 +361,6 @@ class YouTubeMediaTracker(
             )
         }
 
-        val state = repository.state.value
         val guardActive = state.youtubeGuardEnabled && !state.isPaused(nowSec)
         val overridden = identity.videoId != null && runCatching {
             ytBudgetIsVideoOverridden(state.youtubeBudgetJson, identity.videoId, nowSec.toULong())
@@ -503,7 +519,7 @@ class YouTubeMediaTracker(
     }
 
     private fun runSelfHealAndPauseExpiryCheck(forceCheck: Boolean = false) {
-        val nowSec = System.currentTimeMillis() / 1000L
+        val nowSec = repository.effectiveNowEpochSec()
         val state = repository.state.value
         val isPaused = state.isPaused(nowSec)
 
@@ -516,6 +532,9 @@ class YouTubeMediaTracker(
             selfHealTickCounter += 1
             if (selfHealTickCounter < 10) return
             selfHealTickCounter = 0
+        }
+        if (forceCheck) {
+            repository.syncNetClockAsync()
         }
 
         if (!isPaused) {

@@ -771,6 +771,22 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -808,7 +824,11 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_domain_matches_rule(`candidate`: RustBuffer.ByValue,`blockedDomain`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    fun uniffi_guardian_bridge_fn_func_expand_blocked_domains(`userDomains`: RustBuffer.ByValue,`youtubeGuardEnabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_extract_yt_video_id(`rawUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_guardian_bridge_fn_func_hidden_default_url_paths_list(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_hmac_generate_key_hex(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -816,9 +836,15 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_hmac_verify(`keyHex`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,`tagHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    fun uniffi_guardian_bridge_fn_func_is_hidden_default_url_path_str(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_guardian_bridge_fn_func_is_stand_down_active(`standDownJson`: RustBuffer.ByValue,`nowSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_guardian_bridge_fn_func_is_valid_yt_video_id(`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    fun uniffi_guardian_bridge_fn_func_is_yt_proxy_host(`host`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    fun uniffi_guardian_bridge_fn_func_is_yt_proxy_url(`rawUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_guardian_bridge_fn_func_normalize_domain_str(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -832,9 +858,15 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_ping_core(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_guardian_bridge_fn_func_qotd_quote_json(`year`: Int,`month`: Int,`day`: Int,`offset`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_url_matches_path(`candidateUrl`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun uniffi_guardian_bridge_fn_func_verify_spoken_quote_json(`expectedText`: RustBuffer.ByValue,`transcript`: RustBuffer.ByValue,`speechDurationMs`: Long,`totalRecordingMs`: Long,`referenceAudioDurationMs`: RustBuffer.ByValue,`vadSpeechRatio`: RustBuffer.ByValue,`engineName`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_guardian_bridge_fn_func_youtube_infra_domains(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_guardian_bridge_fn_func_youtube_proxy_domains(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_yt_budget_activate_override(`budgetJson`: RustBuffer.ByValue,`videoIdOrUrl`: RustBuffer.ByValue,`nowSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -980,7 +1012,11 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_guardian_bridge_checksum_func_domain_matches_rule(
     ): Short
+    fun uniffi_guardian_bridge_checksum_func_expand_blocked_domains(
+    ): Short
     fun uniffi_guardian_bridge_checksum_func_extract_yt_video_id(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_hidden_default_url_paths_list(
     ): Short
     fun uniffi_guardian_bridge_checksum_func_hmac_generate_key_hex(
     ): Short
@@ -988,9 +1024,15 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_guardian_bridge_checksum_func_hmac_verify(
     ): Short
+    fun uniffi_guardian_bridge_checksum_func_is_hidden_default_url_path_str(
+    ): Short
     fun uniffi_guardian_bridge_checksum_func_is_stand_down_active(
     ): Short
     fun uniffi_guardian_bridge_checksum_func_is_valid_yt_video_id(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_is_yt_proxy_host(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_is_yt_proxy_url(
     ): Short
     fun uniffi_guardian_bridge_checksum_func_normalize_domain_str(
     ): Short
@@ -1004,9 +1046,15 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_guardian_bridge_checksum_func_ping_core(
     ): Short
+    fun uniffi_guardian_bridge_checksum_func_qotd_quote_json(
+    ): Short
     fun uniffi_guardian_bridge_checksum_func_url_matches_path(
     ): Short
     fun uniffi_guardian_bridge_checksum_func_verify_spoken_quote_json(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_youtube_infra_domains(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_youtube_proxy_domains(
     ): Short
     fun uniffi_guardian_bridge_checksum_func_yt_budget_activate_override(
     ): Short
@@ -1068,7 +1116,13 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_guardian_bridge_checksum_func_domain_matches_rule() != 56974.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_guardian_bridge_checksum_func_expand_blocked_domains() != 50499.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_guardian_bridge_checksum_func_extract_yt_video_id() != 27707.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_hidden_default_url_paths_list() != 54277.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_guardian_bridge_checksum_func_hmac_generate_key_hex() != 10775.toShort()) {
@@ -1080,10 +1134,19 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_guardian_bridge_checksum_func_hmac_verify() != 45216.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_guardian_bridge_checksum_func_is_hidden_default_url_path_str() != 8254.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_guardian_bridge_checksum_func_is_stand_down_active() != 53072.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_guardian_bridge_checksum_func_is_valid_yt_video_id() != 13442.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_is_yt_proxy_host() != 64094.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_is_yt_proxy_url() != 9720.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_guardian_bridge_checksum_func_normalize_domain_str() != 54961.toShort()) {
@@ -1104,10 +1167,19 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_guardian_bridge_checksum_func_ping_core() != 51564.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_guardian_bridge_checksum_func_qotd_quote_json() != 41479.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_guardian_bridge_checksum_func_url_matches_path() != 41013.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_guardian_bridge_checksum_func_verify_spoken_quote_json() != 17144.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_youtube_infra_domains() != 34727.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_youtube_proxy_domains() != 41844.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_guardian_bridge_checksum_func_yt_budget_activate_override() != 13575.toShort()) {
@@ -1192,6 +1264,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterInt: FfiConverter<Int, Int> {
+    override fun lift(value: Int): Int {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Int {
+        return buf.getInt()
+    }
+
+    override fun lower(value: Int): Int {
+        return value
+    }
+
+    override fun allocationSize(value: Int) = 4UL
+
+    override fun write(value: Int, buf: ByteBuffer) {
+        buf.putInt(value)
     }
 }
 
@@ -1656,6 +1751,34 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
             FfiConverterString.write(value, buf)
         }
     }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
+    override fun read(buf: ByteBuffer): List<kotlin.String> {
+        val len = buf.getInt()
+        return List<kotlin.String>(len) {
+            FfiConverterString.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.String>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterString.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.String>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterString.write(it, buf)
+        }
+    }
 } fun `bridgeVersion`(): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
@@ -1760,11 +1883,29 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
     )
     }
     
+ fun `expandBlockedDomains`(`userDomains`: List<kotlin.String>, `youtubeGuardEnabled`: kotlin.Boolean): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_expand_blocked_domains(
+        FfiConverterSequenceString.lower(`userDomains`),FfiConverterBoolean.lower(`youtubeGuardEnabled`),_status)
+}
+    )
+    }
+    
  fun `extractYtVideoId`(`rawUrl`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_extract_yt_video_id(
         FfiConverterString.lower(`rawUrl`),_status)
+}
+    )
+    }
+    
+ fun `hiddenDefaultUrlPathsList`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_hidden_default_url_paths_list(
+        _status)
 }
     )
     }
@@ -1798,6 +1939,15 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
     )
     }
     
+ fun `isHiddenDefaultUrlPathStr`(`path`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_is_hidden_default_url_path_str(
+        FfiConverterString.lower(`path`),_status)
+}
+    )
+    }
+    
  fun `isStandDownActive`(`standDownJson`: kotlin.String, `nowSecs`: kotlin.ULong): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
@@ -1812,6 +1962,24 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_is_valid_yt_video_id(
         FfiConverterString.lower(`id`),_status)
+}
+    )
+    }
+    
+ fun `isYtProxyHost`(`host`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_is_yt_proxy_host(
+        FfiConverterString.lower(`host`),_status)
+}
+    )
+    }
+    
+ fun `isYtProxyUrl`(`rawUrl`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_is_yt_proxy_url(
+        FfiConverterString.lower(`rawUrl`),_status)
 }
     )
     }
@@ -1874,6 +2042,16 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
     )
     }
     
+
+    @Throws(GuardianBridgeException::class) fun `qotdQuoteJson`(`year`: kotlin.Int, `month`: kotlin.UInt, `day`: kotlin.UInt, `offset`: kotlin.Int): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(GuardianBridgeException) { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_qotd_quote_json(
+        FfiConverterInt.lower(`year`),FfiConverterUInt.lower(`month`),FfiConverterUInt.lower(`day`),FfiConverterInt.lower(`offset`),_status)
+}
+    )
+    }
+    
  fun `urlMatchesPath`(`candidateUrl`: kotlin.String, `rule`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
@@ -1889,6 +2067,24 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
     uniffiRustCallWithError(GuardianBridgeException) { _status ->
     UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_verify_spoken_quote_json(
         FfiConverterString.lower(`expectedText`),FfiConverterString.lower(`transcript`),FfiConverterULong.lower(`speechDurationMs`),FfiConverterULong.lower(`totalRecordingMs`),FfiConverterOptionalULong.lower(`referenceAudioDurationMs`),FfiConverterOptionalFloat.lower(`vadSpeechRatio`),FfiConverterString.lower(`engineName`),_status)
+}
+    )
+    }
+    
+ fun `youtubeInfraDomains`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_youtube_infra_domains(
+        _status)
+}
+    )
+    }
+    
+ fun `youtubeProxyDomains`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_youtube_proxy_domains(
+        _status)
 }
     )
     }

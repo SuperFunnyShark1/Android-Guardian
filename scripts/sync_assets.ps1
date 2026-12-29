@@ -45,10 +45,13 @@ if ((Test-Path $AudioSrc) -and (Test-Path $AudioManifestPath)) {
     $clips = $manifest.clips
     if ($null -eq $clips) { $clips = @() }
 
+    $expectedAudioFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
     foreach ($prop in $clips.PSObject.Properties) {
         $clip = $prop.Value
         $relFile = if ($clip.file) { $clip.file } else { "$($prop.Name).ogg" }
         $fileName = Split-Path -Leaf $relFile
+        [void]$expectedAudioFiles.Add($fileName)
         $srcFile = Join-Path $AudioSrc $fileName
         $dstFile = Join-Path $AudioDst $fileName
         if (-not (Test-Path $srcFile)) {
@@ -71,9 +74,73 @@ if ((Test-Path $AudioSrc) -and (Test-Path $AudioManifestPath)) {
             $audioOk++
         }
     }
-    Write-Host "Audio sync: $audioOk verified, $audioFail failed, $audioMissing missing."
+
+    # Prune stale audio files not in the manifest
+    $prunedAudio = 0
+    Get-ChildItem -Path $AudioDst -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (-not $expectedAudioFiles.Contains($_.Name)) {
+            Remove-Item $_.FullName -Force
+            $prunedAudio++
+        }
+    }
+    Write-Host "Audio sync: $audioOk verified, $audioFail failed, $audioMissing missing, $prunedAudio pruned."
 } else {
     Write-Warning "Audio source or manifest missing ($AudioSrc)."
+}
+
+# 1b. Sync curated Western public-domain artworks + verify SHA-256 against artworks_manifest.json
+$ArtworksDst = Join-Path $AssetsDir "artworks"
+New-Item -ItemType Directory -Force -Path $ArtworksDst | Out-Null
+$ArtworksSrc = Join-Path $SourceRepo "challenges\artworks"
+$ArtworksManifestPath = Join-Path $AssetsDir "artworks_manifest.json"
+$artOk = 0
+$artFail = 0
+$artMissing = 0
+
+if ((Test-Path $ArtworksSrc) -and (Test-Path $ArtworksManifestPath)) {
+    $artManifest = Get-Content -Raw $ArtworksManifestPath | ConvertFrom-Json
+    $artworks = $artManifest.artworks
+    if ($null -eq $artworks) { $artworks = @() }
+
+    $expectedArtFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($art in $artworks) {
+        $fileName = Split-Path -Leaf $art.file
+        [void]$expectedArtFiles.Add($fileName)
+        $srcFile = Join-Path $ArtworksSrc $fileName
+        $dstFile = Join-Path $ArtworksDst $fileName
+        if (-not (Test-Path $srcFile)) {
+            $artMissing++
+            continue
+        }
+        if (-not (Test-Path $dstFile) -or ((Get-Item $dstFile).Length -ne (Get-Item $srcFile).Length)) {
+            Copy-Item $srcFile $dstFile -Force
+        }
+        $expectedSha = if ($art.sha256) { $art.sha256.ToLowerInvariant() } else { "" }
+        if ($expectedSha) {
+            $actualSha = (Get-FileHash -Algorithm SHA256 $dstFile).Hash.ToLowerInvariant()
+            if ($actualSha -eq $expectedSha) {
+                $artOk++
+            } else {
+                Write-Warning "Artwork SHA-256 mismatch: $fileName"
+                $artFail++
+            }
+        } else {
+            $artOk++
+        }
+    }
+
+    # Prune stale artwork files not in the manifest
+    $prunedArt = 0
+    Get-ChildItem -Path $ArtworksDst -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (-not $expectedArtFiles.Contains($_.Name)) {
+            Remove-Item $_.FullName -Force
+            $prunedArt++
+        }
+    }
+    Write-Host "Artworks sync: $artOk verified, $artFail failed, $artMissing missing, $prunedArt pruned."
+} else {
+    Write-Warning "Artworks source or manifest missing ($ArtworksSrc)."
 }
 
 # 2. Sync optional local ONNX models + verify SHA-256 against bundle.json
@@ -115,7 +182,7 @@ if ((Test-Path $BundleSrcDir) -and (Test-Path $BundleJsonPath)) {
     Write-Warning "Bundle source or bundle.json missing."
 }
 
-if ($audioFail -gt 0 -or $modelFail -gt 0) {
+if ($audioFail -gt 0 -or $artFail -gt 0 -or $modelFail -gt 0) {
     Write-Error "Asset verification failed."
     exit 1
 }

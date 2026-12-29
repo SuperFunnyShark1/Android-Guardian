@@ -4,11 +4,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
+import com.androidguardian.BuildConfig
 import com.androidguardian.service.DeviceOwnerManager
 import com.androidguardian.service.DeviceOwnerStatus
 import com.androidguardian.service.GuardianAccessibilityService
+import com.androidguardian.service.GuardianDnsVpnService
 import com.androidguardian.service.GuardianNotificationListenerService
+import com.androidguardian.service.NetClockGuard
+import com.androidguardian.service.YouTubeAntiBypassDetector
+import com.androidguardian.service.YouTubeBypassScanResult
 import com.androidguardian.youtube.InnerTubeClient
 import com.androidguardian.youtube.MlKitCatGuardPipeline
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.guardian_bridge.BudgetUpdateDto
+import uniffi.guardian_bridge.hiddenDefaultUrlPathsList
+import uniffi.guardian_bridge.youtubeProxyDomains
 import uniffi.guardian_bridge.ytBudgetRecordWatch
 import java.io.File
 import java.util.concurrent.Executors
@@ -65,8 +73,13 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     private val deviceOwnerManager = DeviceOwnerManager(appContext)
     private val policyExecutor = Executors.newSingleThreadExecutor()
+    private val netClockGuard = NetClockGuard()
 
     init {
+        netClockGuard.seedFromSystem(
+            wallClockSec = System.currentTimeMillis() / 1000L,
+            elapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
         deviceOwnerManager.setPrivateDnsRetryCallback {
             syncDeviceOwnerEnforcementAsync()
         }
@@ -77,6 +90,23 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     private val _deviceOwnerStatus = MutableStateFlow(deviceOwnerManager.readStatus(_state.value))
     val deviceOwnerStatus: StateFlow<DeviceOwnerStatus> = _deviceOwnerStatus.asStateFlow()
+
+    private val _youtubeBypassScan = MutableStateFlow(
+        YouTubeAntiBypassDetector.scanDevice(
+            appContext,
+            _state.value.allowedBypassPackages.toSet()
+        )
+    )
+    val youtubeBypassScan: StateFlow<YouTubeBypassScanResult> = _youtubeBypassScan.asStateFlow()
+
+    private val _vpnActive = MutableStateFlow(false)
+    val vpnActive: StateFlow<Boolean> = _vpnActive.asStateFlow()
+
+    private val _vpnRevoked = MutableStateFlow(false)
+    val vpnRevoked: StateFlow<Boolean> = _vpnRevoked.asStateFlow()
+
+    private val _clockTamperDetected = MutableStateFlow(false)
+    val clockTamperDetected: StateFlow<Boolean> = _clockTamperDetected.asStateFlow()
 
     private val _evalHistory = MutableStateFlow(loadEvalHistory())
     val evalHistory: StateFlow<List<EvalLogEntry>> = _evalHistory.asStateFlow()
@@ -104,8 +134,57 @@ class GuardianRepository private constructor(private val appContext: Context) {
         InnerTubeClient()
     }
 
+    val artworkGallery: ArtworkGalleryManager by lazy {
+        ArtworkGalleryManager(appContext)
+    }
+
     fun trimMemory() {
         catGuardPipeline.trimMemory()
+        artworkGallery.clear()
+    }
+
+    fun effectiveNowEpochSec(): Long {
+        val effective = netClockGuard.effectiveNowSec(
+            wallClockSec = System.currentTimeMillis() / 1000L,
+            elapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        if (_clockTamperDetected.value != netClockGuard.clockTamperDetected) {
+            _clockTamperDetected.value = netClockGuard.clockTamperDetected
+        }
+        return effective
+    }
+
+    fun syncNetClockAsync() {
+        policyExecutor.execute {
+            val netSec = NetClockGuard.fetchHttpsDateEpochSec() ?: return@execute
+            netClockGuard.updateNetAnchor(netSec, SystemClock.elapsedRealtime())
+            _clockTamperDetected.value = false
+        }
+    }
+
+    fun refreshYoutubeBypassScan(): YouTubeBypassScanResult {
+        val allowed = synchronized(stateLock) { _state.value.allowedBypassPackages.toSet() }
+        val scan = YouTubeAntiBypassDetector.scanDevice(appContext, allowed)
+        _youtubeBypassScan.value = scan
+        return scan
+    }
+
+    fun isPackageBlocked(pkg: String, nowSec: Long): Boolean {
+        val cur = _state.value
+        if (cur.isPaused(nowSec)) return false
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return false
+        if (cur.blockedPackages.any { it.equals(clean, ignoreCase = true) }) return true
+        if (cur.youtubeGuardEnabled && _youtubeBypassScan.value.isAutoBlocked(clean)) return true
+        return false
+    }
+
+    fun setVpnActive(active: Boolean) {
+        _vpnActive.value = active
+    }
+
+    fun setVpnRevoked(revoked: Boolean) {
+        _vpnRevoked.value = revoked
     }
 
     fun refreshFromDisk() {
@@ -124,15 +203,24 @@ class GuardianRepository private constructor(private val appContext: Context) {
         return status
     }
 
-    fun syncDeviceOwnerEnforcement(nowEpochSec: Long = System.currentTimeMillis() / 1000L): DeviceOwnerStatus {
+    fun syncDeviceOwnerEnforcement(nowEpochSec: Long = effectiveNowEpochSec()): DeviceOwnerStatus {
         val current = synchronized(stateLock) { _state.value }
-        val status = deviceOwnerManager.applyEnforcement(current, nowEpochSec)
+        val proxies = runCatching { youtubeProxyDomains() }.getOrDefault(emptyList())
+        val hiddenPaths = runCatching { hiddenDefaultUrlPathsList() }.getOrDefault(emptyList())
+        val extraBypass = _youtubeBypassScan.value.autoBlockedPackages
+        val status = deviceOwnerManager.applyEnforcement(
+            state = current,
+            nowEpochSec = nowEpochSec,
+            extraBlockedPackages = extraBypass,
+            youtubeProxyDomains = proxies,
+            hiddenDefaultUrlPaths = hiddenPaths
+        )
         _deviceOwnerStatus.value = status
         return status
     }
 
     fun syncDeviceOwnerEnforcementAsync(
-        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        nowEpochSec: Long = effectiveNowEpochSec(),
         onComplete: ((DeviceOwnerStatus) -> Unit)? = null
     ) {
         policyExecutor.execute {
@@ -142,8 +230,30 @@ class GuardianRepository private constructor(private val appContext: Context) {
     }
 
     fun releaseDeviceOwnerAfterChallenge(): Boolean {
-        val packages = synchronized(stateLock) { _state.value.blockedPackages }
+        val packages = synchronized(stateLock) { _state.value.blockedPackages } +
+            _youtubeBypassScan.value.autoBlockedPackages
         val released = deviceOwnerManager.releaseDeviceOwnerAfterChallenge(packages)
+        refreshDeviceOwnerStatus()
+        return released
+    }
+
+    // TODO: remove before final release — development & testing fast uninstall helper
+    fun prepareFastDevUninstall(): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        val packages = synchronized(stateLock) { _state.value.blockedPackages } +
+            _youtubeBypassScan.value.autoBlockedPackages
+        GuardianDnsVpnService.stopIfRunning(appContext)
+        _vpnActive.value = false
+        val released = deviceOwnerManager.releaseAllForFastDevUninstall(packages)
+        val pauseUntil = effectiveNowEpochSec() + 3600L
+        mutateState {
+            it.copy(
+                setupCompleted = false,
+                pausedUntilEpochSec = pauseUntil,
+                productionLockdownDebugging = false,
+                productionLockdownFactoryReset = false
+            )
+        }
         refreshDeviceOwnerStatus()
         return released
     }
@@ -158,6 +268,9 @@ class GuardianRepository private constructor(private val appContext: Context) {
             policyChanged =
                 current.blockedPackages != updated.blockedPackages ||
                 current.blockedDomains != updated.blockedDomains ||
+                current.blockedUrlPaths != updated.blockedUrlPaths ||
+                current.allowedBypassPackages != updated.allowedBypassPackages ||
+                current.youtubeGuardEnabled != updated.youtubeGuardEnabled ||
                 current.pausedUntilEpochSec != updated.pausedUntilEpochSec ||
                 current.privateDnsFilterMode != updated.privateDnsFilterMode ||
                 current.productionLockdownDebugging != updated.productionLockdownDebugging ||
@@ -167,10 +280,22 @@ class GuardianRepository private constructor(private val appContext: Context) {
             _state.value = updated
             updated
         }
+        if (currentAllowedChanged(updatedAllowed = next.allowedBypassPackages)) {
+            refreshYoutubeBypassScan()
+        }
         if (policyChanged) {
             syncDeviceOwnerEnforcementAsync()
         }
         return next
+    }
+
+    @Volatile
+    private var lastScannedAllowed: List<String> = emptyList()
+
+    private fun currentAllowedChanged(updatedAllowed: List<String>): Boolean {
+        if (updatedAllowed == lastScannedAllowed) return false
+        lastScannedAllowed = updatedAllowed
+        return true
     }
 
     fun recordYoutubeWatchSecs(deltaSecs: Long, nowSec: Long): BudgetUpdateDto? {

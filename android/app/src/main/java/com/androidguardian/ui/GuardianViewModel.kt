@@ -13,11 +13,14 @@ import com.androidguardian.data.ActiveYoutubePlayback
 import com.androidguardian.data.EvalLogEntry
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
+import com.androidguardian.data.LoadedArtwork
 import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.DeviceOwnerStatus
+import com.androidguardian.service.GuardianDnsVpnService
 import com.androidguardian.service.SetupStepCheck
 import com.androidguardian.service.SetupWizardVerifier
+import com.androidguardian.service.YouTubeBypassScanResult
 import com.androidguardian.youtube.FetchedVideoMeta
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,11 +35,31 @@ import uniffi.guardian_bridge.challengeInactivityTimeoutSecs
 import uniffi.guardian_bridge.challengeStartSessionJson
 import uniffi.guardian_bridge.extractYtVideoId
 import uniffi.guardian_bridge.hmacGenerateKeyHex
+import uniffi.guardian_bridge.isHiddenDefaultUrlPathStr
 import uniffi.guardian_bridge.isValidYtVideoId
 import uniffi.guardian_bridge.normalizeDomainStr
+import uniffi.guardian_bridge.normalizeUrlPathStr
+import uniffi.guardian_bridge.qotdQuoteJson
 import uniffi.guardian_bridge.verifySpokenQuoteJson
 import uniffi.guardian_bridge.ytBudgetActivateOverride
 import uniffi.guardian_bridge.ytBudgetStatus
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+data class QuoteOfTheDayState(
+    val index: Int,
+    val totalQuotes: Int,
+    val dayNum: Long,
+    val formattedDate: String,
+    val quoteId: String,
+    val categorySlug: String,
+    val categoryLabel: String,
+    val text: String,
+    val attribution: String,
+    val explanation: String,
+    val audioFile: String?
+)
 
 data class ActiveChallengeState(
     val sessionId: String,
@@ -49,8 +72,13 @@ data class ActiveChallengeState(
     val quoteText: String,
     val quoteAttribution: String,
     val quoteCategory: String,
+    val quoteCategorySlug: String,
+    val quoteExplanation: String,
     val audioFile: String?,
     val currentStepName: String,
+    val currentSegmentIndex: Int = 0,
+    val totalSegments: Int = 3,
+    val expectedSegmentText: String? = null,
     val segments: List<String>,
     val micSkipApplied: Boolean,
     val lastFeedback: String? = null,
@@ -67,6 +95,36 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     val notificationListenerConnected: StateFlow<Boolean> = repository.notificationListenerConnected
     val accessibilityConnected: StateFlow<Boolean> = repository.accessibilityConnected
     val deviceOwnerStatus: StateFlow<DeviceOwnerStatus> = repository.deviceOwnerStatus
+    val youtubeBypassScan: StateFlow<YouTubeBypassScanResult> = repository.youtubeBypassScan
+    val vpnActive: StateFlow<Boolean> = repository.vpnActive
+    val vpnRevoked: StateFlow<Boolean> = repository.vpnRevoked
+    val clockTamperDetected: StateFlow<Boolean> = repository.clockTamperDetected
+
+    private val _qotdOffset = MutableStateFlow(0)
+    val qotdOffset: StateFlow<Int> = _qotdOffset.asStateFlow()
+
+    private val _qotdState = MutableStateFlow<QuoteOfTheDayState?>(null)
+    val qotdState: StateFlow<QuoteOfTheDayState?> = _qotdState.asStateFlow()
+
+    private val _qotdArtwork = MutableStateFlow<LoadedArtwork?>(null)
+    val qotdArtwork: StateFlow<LoadedArtwork?> = _qotdArtwork.asStateFlow()
+
+    private val _challengeArtwork = MutableStateFlow<LoadedArtwork?>(null)
+    val challengeArtwork: StateFlow<LoadedArtwork?> = _challengeArtwork.asStateFlow()
+
+    private val quoteExplanations: Map<String, String> by lazy {
+        runCatching {
+            val raw = getApplication<Application>().assets.open("quote_explanations.json")
+                .bufferedReader().use { it.readText() }
+            val obj = JSONObject(raw)
+            val map = HashMap<String, String>(obj.length())
+            obj.keys().forEach { k ->
+                val v = obj.optString(k)
+                if (v.isNotBlank()) map[k] = v
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
 
     private val _notificationAccessGranted = MutableStateFlow(
         GuardianRepository.isNotificationListenerEnabled(application)
@@ -99,6 +157,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.notificationListenerConnected.collect { refreshSetupCheck() }
         }
+        loadQuoteOfTheDay(0)
     }
 
     private val _challenge = MutableStateFlow<ActiveChallengeState?>(null)
@@ -139,7 +198,114 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     val inactivityTimeoutSecs: Long =
         runCatching { challengeInactivityTimeoutSecs().toLong() }.getOrDefault(300L)
 
-    fun nowEpochSec(): Long = System.currentTimeMillis() / 1000L
+    fun nowEpochSec(): Long = repository.effectiveNowEpochSec()
+
+    fun isPrivateDnsActiveOnNetwork(): Boolean =
+        GuardianDnsVpnService.isPrivateDnsActive(getApplication())
+
+    fun refreshYoutubeBypassScan() {
+        repository.refreshYoutubeBypassScan()
+        repository.syncDeviceOwnerEnforcementAsync()
+    }
+
+    fun allowBypassPackage(packageName: String) {
+        val clean = packageName.trim().lowercase()
+        if (clean.isEmpty()) return
+        repository.mutateState {
+            it.copy(allowedBypassPackages = (it.allowedBypassPackages + clean).distinct())
+        }
+        _bannerMessage.value = "Allowed package: $clean"
+    }
+
+    fun blockBypassPackage(packageName: String) {
+        val clean = packageName.trim().lowercase()
+        if (clean.isEmpty()) return
+        repository.mutateState {
+            it.copy(
+                blockedPackages = (it.blockedPackages + clean).distinct(),
+                allowedBypassPackages = it.allowedBypassPackages.filterNot { a -> a.equals(clean, ignoreCase = true) }
+            )
+        }
+        _bannerMessage.value = "Permanently blocked package: $clean"
+    }
+
+    fun stepQotdOffset(delta: Int) {
+        loadQuoteOfTheDay(_qotdOffset.value + delta)
+    }
+
+    fun resetQotdToToday() {
+        loadQuoteOfTheDay(0)
+    }
+
+    fun loadQuoteOfTheDay(offset: Int) {
+        _qotdOffset.value = offset
+        val today = LocalDate.now()
+        val displayDate = today.plusDays(offset.toLong())
+        val formatted = displayDate.format(DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.ENGLISH))
+        runCatching {
+            val raw = qotdQuoteJson(today.year, today.monthValue.toUInt(), today.dayOfMonth.toUInt(), offset)
+            val obj = JSONObject(raw)
+            val q = obj.getJSONObject("quote")
+            val qId = q.optString("id")
+            val catRaw = q.optString("category", "bible").lowercase()
+            val catLabel = when (catRaw) {
+                "bible" -> "Bible"
+                "stoic" -> "Stoic"
+                "dostoevsky" -> "Dostoevsky"
+                "western_classic" -> "Western Classic"
+                else -> catRaw.replace('_', ' ')
+            }
+            val attribution = listOfNotNull(
+                q.optString("author").takeIf { it.isNotBlank() },
+                q.optString("work").takeIf { it.isNotBlank() },
+                q.optString("reference").takeIf { it.isNotBlank() }
+            ).joinToString(" — ")
+            val explanation = q.optString("explanation").ifBlank { quoteExplanations[qId].orEmpty() }
+            val loaded = QuoteOfTheDayState(
+                index = obj.optInt("index", 0),
+                totalQuotes = obj.optInt("total_quotes", 338),
+                dayNum = obj.optLong("day_num", 0L),
+                formattedDate = formatted,
+                quoteId = qId,
+                categorySlug = catRaw,
+                categoryLabel = catLabel,
+                text = q.optString("text"),
+                attribution = attribution,
+                explanation = explanation,
+                audioFile = q.optString("audio_file").takeIf { it.isNotBlank() }
+            )
+            _qotdState.value = loaded
+            _qotdArtwork.value = repository.artworkGallery.getOrLoad(
+                sessionId = "qotd:${loaded.dayNum}",
+                quoteIndex = 0,
+                categorySlug = loaded.categorySlug
+            )
+        }
+    }
+
+    fun toggleCarryIntoToday(dayNum: Long) {
+        val current = state.value.qotdCommittedDayNum
+        val nextDay = if (current == dayNum) null else dayNum
+        repository.mutateState { it.copy(qotdCommittedDayNum = nextDay) }
+        _bannerMessage.value = if (nextDay != null) {
+            "Committed to carrying today's quote into your day."
+        } else {
+            "Cleared daily commitment."
+        }
+    }
+
+    // TODO: remove before final release — development & testing fast uninstall helper
+    fun prepareFastDevUninstall(): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        _challenge.value = null
+        val ok = repository.prepareFastDevUninstall()
+        _bannerMessage.value = if (ok) {
+            "Dev fast uninstall ready — launching Android uninstaller..."
+        } else {
+            "Fast uninstall prep finished (check Device Admin status if uninstall prompt fails)."
+        }
+        return ok
+    }
 
     fun budgetStatusAt(nowEpochSec: Long): BudgetStatusDto =
         ytBudgetStatus(state.value.youtubeBudgetJson, nowEpochSec.toULong())
@@ -246,10 +412,28 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         val cur = state.value
         if (!cur.blockedPackages.contains(clean)) {
             repository.mutateState { it.copy(blockedPackages = (it.blockedPackages + clean).distinct()) }
-            _bannerMessage.value = "Permanently blocked app: $clean"
+            _bannerMessage.value = "Blocked app: $clean (5 quotes to remove)"
         } else {
             _bannerMessage.value = "Already blocked: $clean"
         }
+    }
+
+    fun addBlockedUrlPath(raw: String) {
+        runCatching { normalizeUrlPathStr(raw) }
+            .onSuccess { norm ->
+                if (runCatching { isHiddenDefaultUrlPathStr(norm) }.getOrDefault(false)) {
+                    _bannerMessage.value = "URL path is already protected internally."
+                    return
+                }
+                val cur = state.value
+                if (!cur.blockedUrlPaths.contains(norm)) {
+                    repository.mutateState { it.copy(blockedUrlPaths = (it.blockedUrlPaths + norm).distinct()) }
+                    _bannerMessage.value = "Blocked URL path: $norm (5 quotes to remove)"
+                } else {
+                    _bannerMessage.value = "Already blocked: $norm"
+                }
+            }
+            .onFailure { _bannerMessage.value = "Invalid URL path: ${it.message}" }
     }
 
     fun activateYoutubeOverride(urlOrId: String) {
@@ -324,16 +508,30 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         runCatching {
             challengeStartSessionJson(actionKind, targetValue, nowEpochSec().toULong())
         }.onSuccess { rawJson ->
-            _challenge.value = parseSessionView(rawJson, actionKind, targetValue, label)
+            val parsed = parseSessionView(rawJson, actionKind, targetValue, label)
+            _challenge.value = parsed
+            _challengeArtwork.value = repository.artworkGallery.getOrLoad(
+                sessionId = parsed.sessionId,
+                quoteIndex = parsed.currentQuoteIndex,
+                categorySlug = parsed.quoteCategorySlug
+            )
         }.onFailure {
             _bannerMessage.value = "Failed to start challenge: ${it.message}"
         }
     }
 
+    fun submitAudioListened() {
+        val active = _challenge.value ?: return
+        val submission = JSONObject().apply {
+            put("kind", "audio_listened")
+        }.toString()
+        advanceChallenge(active, submission)
+    }
+
     fun submitTypedSegment(text: String) {
         val active = _challenge.value ?: return
         val submission = JSONObject().apply {
-            put("type", "typed_segment")
+            put("kind", "segment_typed")
             put("text", text)
         }.toString()
         advanceChallenge(active, submission)
@@ -356,12 +554,16 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             val passed = parsed.optBoolean("passed", false)
             val diffs = parsed.optJSONArray("word_diffs")?.toString()
             if (passed) {
-                val submission = JSONObject().apply {
-                    put("type", "spoken_transcript")
+                val outputObj = JSONObject().apply {
                     put("transcript", transcript)
                     put("speech_duration_ms", durationMs.coerceAtLeast(0L))
                     put("total_recording_ms", durationMs.coerceAtLeast(0L))
+                    put("vad_speech_ratio", JSONObject.NULL)
                     put("engine_name", "android.speech.SpeechRecognizer")
+                }
+                val submission = JSONObject().apply {
+                    put("kind", "speech_verified")
+                    put("output", outputObj)
                 }.toString()
                 advanceChallenge(active.copy(lastWordDiffJson = diffs), submission)
             } else {
@@ -378,25 +580,28 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun skipMicOnce() {
         val active = _challenge.value ?: return
-        val submission = JSONObject().apply { put("type", "skip_mic") }.toString()
+        val submission = JSONObject().apply { put("kind", "skip_microphone") }.toString()
         advanceChallenge(active, submission)
     }
 
+    // TODO: remove before final release — development & testing challenge step skip
     fun devSkipStep() {
         if (!devSkipEnabled) return
         val active = _challenge.value ?: return
-        val submission = JSONObject().apply { put("type", "dev_skip") }.toString()
+        val submission = JSONObject().apply { put("kind", "dev_skip_step") }.toString()
         advanceChallenge(active, submission)
     }
 
     fun cancelChallenge() {
         _challenge.value = null
+        _challengeArtwork.value = null
     }
 
     fun checkChallengeExpiry() {
         val active = _challenge.value ?: return
         if (nowEpochSec() >= active.expiresAtEpochSec) {
             _challenge.value = null
+            _challengeArtwork.value = null
             _bannerMessage.value = "Challenge expired after 5 minutes of inactivity."
         }
     }
@@ -410,16 +615,23 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 "completed" -> {
                     applyUnlockedAction(active.actionKind, active.targetValue)
                     _challenge.value = null
+                    _challengeArtwork.value = null
                     _bannerMessage.value = "Challenge completed: ${active.actionLabel}"
                 }
                 "in_progress" -> {
                     val sessionObj = obj.getJSONObject("session")
-                    _challenge.value = parseSessionView(
+                    val next = parseSessionView(
                         sessionObj.toString(),
                         active.actionKind,
                         active.targetValue,
                         active.actionLabel,
                         lastWordDiffJson = active.lastWordDiffJson
+                    )
+                    _challenge.value = next
+                    _challengeArtwork.value = repository.artworkGallery.getOrLoad(
+                        sessionId = next.sessionId,
+                        quoteIndex = next.currentQuoteIndex,
+                        categorySlug = next.quoteCategorySlug
                     )
                 }
             }
@@ -433,6 +645,24 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             "pause" -> {
                 val mins = targetValue.toLongOrNull() ?: 15L
                 repository.mutateState { it.copy(pausedUntilEpochSec = nowEpochSec() + mins * 60L) }
+            }
+            "remove_domain" -> {
+                val norm = targetValue.trim().lowercase()
+                repository.mutateState {
+                    it.copy(blockedDomains = it.blockedDomains.filterNot { d -> d.equals(norm, ignoreCase = true) })
+                }
+            }
+            "remove_url_path" -> {
+                val norm = targetValue.trim().lowercase()
+                repository.mutateState {
+                    it.copy(blockedUrlPaths = it.blockedUrlPaths.filterNot { p -> p.equals(norm, ignoreCase = true) })
+                }
+            }
+            "remove_package" -> {
+                val norm = targetValue.trim().lowercase()
+                repository.mutateState {
+                    it.copy(blockedPackages = it.blockedPackages.filterNot { p -> p.equals(norm, ignoreCase = true) })
+                }
             }
             "disable_youtube_guard" -> {
                 repository.mutateState { it.copy(youtubeGuardEnabled = false) }
@@ -457,18 +687,28 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     ): ActiveChallengeState {
         val obj = JSONObject(rawJson)
         val q = obj.getJSONObject("current_quote")
+        val qId = q.optString("id")
         val segmentsJson: JSONArray? = q.optJSONArray("segments")
         val segments = if (segmentsJson != null) {
             List(segmentsJson.length()) { i -> segmentsJson.optString(i) }
         } else {
             emptyList()
         }
-        val stepObj = obj.opt("current_step")
-        val stepName = when (stepObj) {
-            is String -> stepObj
-            is JSONObject -> stepObj.keys().asSequence().firstOrNull() ?: "segment"
-            else -> "segment"
+        val stepObj = obj.optJSONObject("current_step")
+        val stepName = stepObj?.optString("step_type")?.takeIf { it.isNotBlank() } ?: "type_segment"
+        val segIdx = stepObj?.optInt("segment_index", 0) ?: 0
+        val totalSegs = stepObj?.optInt("total_segments", segments.size.coerceAtLeast(1)) ?: segments.size.coerceAtLeast(1)
+        val expectedSegText = stepObj?.optString("expected_text")?.takeIf { it.isNotBlank() }
+            ?: segments.getOrNull(segIdx)
+        val catRaw = q.optString("category", "bible").lowercase()
+        val catDisplay = when (catRaw) {
+            "bible" -> "Bible"
+            "stoic" -> "Stoic"
+            "dostoevsky" -> "Dostoevsky"
+            "western_classic" -> "Western Classic"
+            else -> catRaw
         }
+        val explanation = q.optString("explanation").ifBlank { quoteExplanations[qId].orEmpty() }
         return ActiveChallengeState(
             sessionId = obj.getString("session_id"),
             actionLabel = label,
@@ -476,15 +716,21 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             targetValue = targetValue,
             currentQuoteIndex = obj.optInt("current_quote_index", 0),
             totalQuotes = obj.optInt("total_quotes", 1),
-            quoteId = q.optString("id"),
+            quoteId = qId,
             quoteText = q.optString("text"),
             quoteAttribution = listOfNotNull(
                 q.optString("author").takeIf { it.isNotBlank() },
-                q.optString("source").takeIf { it.isNotBlank() }
+                q.optString("work").takeIf { it.isNotBlank() },
+                q.optString("reference").takeIf { it.isNotBlank() }
             ).joinToString(" — "),
-            quoteCategory = q.optString("category"),
+            quoteCategory = catDisplay,
+            quoteCategorySlug = catRaw,
+            quoteExplanation = explanation,
             audioFile = q.optString("audio_file").takeIf { it.isNotBlank() },
             currentStepName = stepName,
+            currentSegmentIndex = segIdx,
+            totalSegments = totalSegs,
+            expectedSegmentText = expectedSegText,
             segments = segments,
             micSkipApplied = obj.optBoolean("mic_skip_penalty_applied", false),
             lastWordDiffJson = lastWordDiffJson,

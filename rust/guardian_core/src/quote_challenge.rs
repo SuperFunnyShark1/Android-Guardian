@@ -192,9 +192,9 @@ pub struct ChallengePolicy {
 impl Default for ChallengePolicy {
     fn default() -> Self {
         let mut action_quote_counts = HashMap::new();
-        action_quote_counts.insert(ChallengeActionKind::RemoveDomain, 1);
+        action_quote_counts.insert(ChallengeActionKind::RemoveDomain, 5);
         action_quote_counts.insert(ChallengeActionKind::RemoveKeyword, 1);
-        action_quote_counts.insert(ChallengeActionKind::RemoveUrlPath, 1);
+        action_quote_counts.insert(ChallengeActionKind::RemoveUrlPath, 5);
         action_quote_counts.insert(ChallengeActionKind::DisableYoutubeGuard, 2);
         action_quote_counts.insert(ChallengeActionKind::QuitTray, 1);
         action_quote_counts.insert(ChallengeActionKind::Pause, DEFAULT_PAUSE_MIN_QUOTES);
@@ -1664,6 +1664,47 @@ impl QuoteChallengeManager {
     }
 }
 
+/// Converts a proleptic Gregorian `(year, month, day)` to days since 1970-01-01.
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + (day as i64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+/// Deterministic daily quote index matching Desktop Guardian v1.0 (`stride = 137`).
+pub fn select_quote_of_the_day_index(
+    total_quotes: usize,
+    day_num: i64,
+    offset: isize,
+) -> Option<usize> {
+    if total_quotes == 0 {
+        return None;
+    }
+    if total_quotes == 1 {
+        return Some(0);
+    }
+    let mut stride = 137usize;
+    while gcd_usize(stride, total_quotes) != 1 {
+        stride += 2;
+    }
+    let effective_day = day_num.wrapping_add(offset as i64);
+    let slot = effective_day.rem_euclid(total_quotes as i64) as usize;
+    Some((slot.wrapping_mul(stride).wrapping_add(41)) % total_quotes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1677,11 +1718,13 @@ mod tests {
             bank.policy.mic_skip_extra_quote_mode,
             MicSkipExtraQuoteMode::OncePerSession
         );
-        assert!((320..=500).contains(&bank.quotes.len()));
-        assert!((150..=200).contains(&bank.by_category(QuoteCategory::Bible).len()));
-        assert!((55..=90).contains(&bank.by_category(QuoteCategory::Stoic).len()));
-        assert!((15..=40).contains(&bank.by_category(QuoteCategory::Dostoevsky).len()));
-        assert!((90..=160).contains(&bank.by_category(QuoteCategory::WesternClassic).len()));
+        assert_eq!(bank.quotes.len(), 338);
+        assert_eq!(bank.by_category(QuoteCategory::Bible).len(), 187);
+        assert_eq!(bank.by_category(QuoteCategory::Stoic).len(), 41);
+        assert_eq!(bank.by_category(QuoteCategory::Dostoevsky).len(), 34);
+        assert_eq!(bank.by_category(QuoteCategory::WesternClassic).len(), 76);
+        assert_eq!(base_quote_count(&bank, ChallengeActionKind::RemoveDomain), 5);
+        assert_eq!(base_quote_count(&bank, ChallengeActionKind::RemoveUrlPath), 5);
         assert!(!bank.smartwatch_hooks.enabled);
         assert!(
             bank.policy.speech.speech_match_threshold <= 0.75,
@@ -1692,6 +1735,27 @@ mod tests {
             assert!(
                 !q.explanation.trim().is_empty(),
                 "quote {} is missing an explanation",
+                q.id
+            );
+            assert!(
+                !q.text.to_ascii_lowercase().contains("yahweh"),
+                "quote {} should not contain 'Yahweh'",
+                q.id
+            );
+            assert_ne!(
+                q.author, "Aristotle",
+                "quote {} should not be authored by Aristotle",
+                q.id
+            );
+            let words_lower: Vec<String> = q
+                .text
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|w| !w.is_empty())
+                .map(|w| w.to_ascii_lowercase())
+                .collect();
+            assert!(
+                !words_lower.iter().any(|w| w == "woman" || w == "women"),
+                "quote {} should not contain woman/women",
                 q.id
             );
         }
@@ -1796,11 +1860,11 @@ mod tests {
             Ok(1)
         );
         // Long segment (> 45 chars): max distance 2
-        let long_seg = "The fear of Yahweh is the beginning of knowledge and wisdom.";
+        let long_seg = "The fear of God is the beginning of knowledge and wisdom today.";
         assert_eq!(
             verify_segment_response(
                 long_seg,
-                "the fear of yahweh is the begining of knowlege and wisdom.",
+                "the fear of god is the begining of knowlege and wisdom today.",
                 &policy
             ),
             Ok(2)
@@ -1835,8 +1899,8 @@ mod tests {
         let key = [7u8; 32];
         let mut view = mgr
             .start_session_seeded_at(
-                ProtectedAction::RemoveDomain {
-                    domain: "example.com".to_string(),
+                ProtectedAction::RemoveKeyword {
+                    keyword: "decoy".to_string(),
                 },
                 99,
                 1000,
@@ -1950,8 +2014,8 @@ mod tests {
             } => {
                 assert_eq!(
                     action,
-                    ProtectedAction::RemoveDomain {
-                        domain: "example.com".to_string()
+                    ProtectedAction::RemoveKeyword {
+                        keyword: "decoy".to_string()
                     }
                 );
                 assert_eq!(completed_quote_ids.len(), 2);
@@ -2045,6 +2109,54 @@ mod tests {
             .advance_at(&sid, StepSubmission::DevSkipStep, &key, 1419 + 300)
             .unwrap_err();
         assert!(err.contains("5 minutes of inactivity"));
+    }
+
+    #[test]
+    fn remove_domain_and_url_path_require_five_quotes() {
+        let mut mgr = QuoteChallengeManager::embedded(
+            RecentQuoteHistory::default(),
+            AudioManifest::default(),
+        );
+        let domain_view = mgr
+            .start_session_seeded_at(
+                ProtectedAction::RemoveDomain {
+                    domain: "example.com".to_string(),
+                },
+                42,
+                1000,
+            )
+            .unwrap();
+        assert_eq!(domain_view.total_quotes, 5);
+        assert_eq!(domain_view.current_quote.category, QuoteCategory::Bible);
+
+        let url_view = mgr
+            .start_session_seeded_at(
+                ProtectedAction::RemoveUrlPath {
+                    url_path: "example.com/section".to_string(),
+                },
+                43,
+                1000,
+            )
+            .unwrap();
+        assert_eq!(url_view.total_quotes, 5);
+        assert_eq!(url_view.current_quote.category, QuoteCategory::Bible);
+    }
+
+    #[test]
+    fn quote_of_the_day_cycles_without_repeats() {
+        let bank = QuoteBank::embedded();
+        let n = bank.quotes.len();
+        let base_day = days_from_civil(2026, 12, 29);
+        assert_eq!(
+            select_quote_of_the_day_index(n, base_day, 1),
+            select_quote_of_the_day_index(n, base_day + 1, 0)
+        );
+        let mut seen = HashSet::with_capacity(n);
+        for offset in 0..n as isize {
+            let idx = select_quote_of_the_day_index(n, base_day, offset).unwrap();
+            assert!(seen.insert(idx), "duplicate index {idx} at offset {offset}");
+        }
+        assert_eq!(seen.len(), n);
     }
 
     #[test]

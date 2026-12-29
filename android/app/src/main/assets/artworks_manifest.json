@@ -1,0 +1,383 @@
+{
+  "schema_version": 1,
+  "format": "webp",
+  "artworks": [
+    {
+      "id": "wanderer_sea_of_fog",
+      "title": "Wanderer above the Sea of Fog",
+      "artist": "Caspar David Friedrich",
+      "year": "1818",
+      "significance": "Standing above the mist reminds us to face uncertainty with quiet resolve and a wider perspective.",
+      "categories": [
+        "stoic",
+        "western_classic",
+        "dostoevsky",
+        "bible"
+      ],
+      "file": "artworks/wanderer_sea_of_fog.webp",
+      "sha256": "a3c232540f57f24df7482e216770bbc292c5b335f3cca2dd92b0ab861780ca43",
+      "bytes": 153004,
+      "width": 960,
+      "height": 1229,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3ACaspar_David_Friedrich_-_Wanderer_above_the_sea_of_fog.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "return_of_the_prodigal_son",
+      "title": "The Return of the Prodigal Son",
+      "artist": "Rembrandt van Rijn",
+      "year": "c. 1669",
+      "significance": "An enduring image of mercy and redemption: no matter how far we wander, a way back remains open.",
+      "categories": [
+        "bible",
+        "dostoevsky",
+        "western_classic"
+      ],
+      "file": "artworks/return_of_the_prodigal_son.webp",
+      "sha256": "807b37c4f36645a755f66b1d3cd5488358ef72dbc3479b2f5c96ef7b7cd5c892",
+      "bytes": 146056,
+      "width": 960,
+      "height": 1253,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3ARembrandt_Harmensz_van_Rijn_-_Return_of_the_Prodigal_Son_-_Google_Art_Project.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "storm_sea_of_galilee",
+      "title": "The Storm on the Sea of Galilee",
+      "artist": "Rembrandt van Rijn",
+      "year": "1633",
+      "significance": "Even when the storm threatens to overwhelm the vessel, steadfast faith holds firm against the waves.",
+      "categories": [
+        "bible",
+        "stoic"
+      ],
+      "file": "artworks/storm_sea_of_galilee.webp",
+      "sha256": "280e21090bcd263ea7790f427fe4ef7e8e926957fa5d0d16e6071788e86dc890",
+      "bytes": 120052,
+      "width": 960,
+      "height": 1193,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3ARembrandt_Christ_in_the_Storm_on_the_Lake_of_Galilee.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "the_ninth_wave",
+      "title": "The Ninth Wave",
+      "artist": "Ivan Aivazovsky",
+      "year": "1850",
+      "significance": "Warm dawn light breaking through towering waves captures the will to survive and keep holding on.",
+      "categories": [
+        "stoic",
+        "dostoevsky",
+        "western_classic",
+        "bible"
+      ],
+      "file": "artworks/the_ninth_wave.webp",
+      "sha256": "86a48a149b0a47d44d36231e166a5ffaef9c8593d5f0b3b213b4211781853ae8",
+      "bytes": 42034,
+      "width": 960,
+      "height": 645,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3AHovhannes_Aivazovsky_-_The_Ninth_Wave_-_Google_Art_Project.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "starry_night",
+      "title": "The Starry Night",
+      "artist": "Vincent van Gogh",
+      "year": "1889",
+      "significance": "Painted from a quiet window during hardship, it transforms a dark night into radiant wonder and hope.",
+      "categories": [
+        "western_classic",
+        "dostoevsky",
+        "bible"
+      ],
+      "file": "artworks/starry_night.webp",
+      "sha256": "e2f314ccfa79b45e36a5632120b3222e679645ea29c993525e85b8002912c042",
+      "bytes": 271314,
+      "width": 960,
+      "height": 761,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3AVan_Gogh_-_Starry_Night_-_Google_Art_Project.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "creation_of_adam",
+      "title": "The Creation of Adam",
+      "artist": "Michelangelo",
+      "year": "c. 1512",
+      "significance": "The reaching spark of life reminds us that every person is called to purpose, dignity, and renewal.",
+      "categories": [
+        "bible",
+        "western_classic",
+        "dostoevsky"
+      ],
+      "file": "artworks/creation_of_adam.webp",
+      "sha256": "aa32fd0707db540b8ce5ddd3c13c0509dc2ba00b26688434c60748de685fd68c",
+      "bytes": 85274,
+      "width": 960,
+      "height": 436,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3AMichelangelo_-_Creation_of_Adam_%28cropped%29.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "school_of_athens",
+      "title": "The School of Athens",
+      "artist": "Raphael",
+      "year": "1509-1511",
+      "significance": "Great thinkers gathered in pursuit of truth celebrate reason, discipline, and the nobility of an examined life.",
+      "categories": [
+        "stoic",
+        "western_classic"
+      ],
+      "file": "artworks/school_of_athens.webp",
+      "sha256": "dd99f618f058aadca2650a537d9ff534f8ae505ae0b8ba196f28889b97e2b0ca",
+      "bytes": 210432,
+      "width": 960,
+      "height": 745,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3A%22The_School_of_Athens%22_by_Raffaello_Sanzio_da_Urbino.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "voyage_of_life_manhood",
+      "title": "The Voyage of Life: Manhood",
+      "artist": "Thomas Cole",
+      "year": "1842",
+      "significance": "Navigating rough rapids while a guardian watches from afar illustrates perseverance through life's trials.",
+      "categories": [
+        "bible",
+        "western_classic",
+        "dostoevsky"
+      ],
+      "file": "artworks/voyage_of_life_manhood.webp",
+      "sha256": "c18deeee4cfe0da00902189fdf8311ea22d42d4fa23ace73df7fc30b85793a99",
+      "bytes": 73868,
+      "width": 960,
+      "height": 632,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3AThomas_Cole_-_The_Voyage_of_Life_Manhood%2C_1842_%28National_Gallery_of_Art%29.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "voyage_of_life_youth",
+      "title": "The Voyage of Life: Youth",
+      "artist": "Thomas Cole",
+      "year": "1842",
+      "significance": "Setting out toward sunlit heights captures courage, high aspiration, and the resolve to move forward.",
+      "categories": [
+        "western_classic",
+        "stoic",
+        "bible"
+      ],
+      "file": "artworks/voyage_of_life_youth.webp",
+      "sha256": "d12b2f77b2f1caf76021a04d43bcfb5490560502c3c6c78bdf4eb20970c76bea",
+      "bytes": 135816,
+      "width": 960,
+      "height": 657,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3AThomas_Cole_-_The_Voyage_of_Life_Youth%2C_1842_%28National_Gallery_of_Art%29.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "calling_of_saint_matthew",
+      "title": "The Calling of Saint Matthew",
+      "artist": "Caravaggio",
+      "year": "1599-1600",
+      "significance": "A beam of light piercing the shadows reminds us that redemption begins the moment we answer the call to change.",
+      "categories": [
+        "bible",
+        "dostoevsky",
+        "western_classic"
+      ],
+      "file": "artworks/calling_of_saint_matthew.webp",
+      "sha256": "3132ba134f0aba2aa443b75dfca1322315c03ec81445a3c0f8fe27c8f3f5a081",
+      "bytes": 95364,
+      "width": 960,
+      "height": 907,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Caravaggio_%E2%80%94_The_Calling_of_Saint_Matthew.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "transfiguration_raphael",
+      "title": "The Transfiguration",
+      "artist": "Raphael",
+      "year": "1516-1520",
+      "significance": "Radiant glory rising above earthly struggle captures salvation, hope, and light overcoming darkness.",
+      "categories": [
+        "bible",
+        "dostoevsky",
+        "western_classic"
+      ],
+      "file": "artworks/transfiguration_raphael.webp",
+      "sha256": "45c7c952fa5ec8e57d02226d6ada883634c8e93d03718d47dd8520c514b4cb1e",
+      "bytes": 151522,
+      "width": 960,
+      "height": 1447,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Transfiguration_Raphael.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "washington_crossing_delaware",
+      "title": "Washington Crossing the Delaware",
+      "artist": "Emanuel Leutze",
+      "year": "1851",
+      "significance": "Pushing forward through ice and storm in the dead of night embodies courage, sacrifice, and overcoming great difficulty.",
+      "categories": [
+        "stoic",
+        "western_classic"
+      ],
+      "file": "artworks/washington_crossing_delaware.webp",
+      "sha256": "f7af49aecb4338bafe6e186476fb03e5f47dc815d24d72d09d8d8c95e34ce458",
+      "bytes": 91666,
+      "width": 960,
+      "height": 615,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Washington_Crossing_the_Delaware_by_Emanuel_Leutze,_MMA-NYC,_1851.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "heart_of_the_andes",
+      "title": "The Heart of the Andes",
+      "artist": "Frederic Edwin Church",
+      "year": "1859",
+      "significance": "Vast sunlit peaks and a quiet roadside cross unite awe, endurance, and steadfast faith.",
+      "categories": [
+        "bible",
+        "western_classic",
+        "stoic"
+      ],
+      "file": "artworks/heart_of_the_andes.webp",
+      "sha256": "5c29429ccdbea0723969da7d0f5c41cbe651977cf45cd2fe9b1137836ca95e18",
+      "bytes": 136742,
+      "width": 960,
+      "height": 526,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Church_Heart_of_the_Andes.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "cross_in_the_mountains",
+      "title": "The Cross in the Mountains (Tetschen Altar)",
+      "artist": "Caspar David Friedrich",
+      "year": "1808",
+      "significance": "A solitary cross bathed in golden mountain rays honors sacrifice, steadfast faith, and light above every climb.",
+      "categories": [
+        "bible",
+        "dostoevsky",
+        "western_classic"
+      ],
+      "file": "artworks/cross_in_the_mountains.webp",
+      "sha256": "5cc454f588ed9b19267849320c7fe0aa1a3b51a5735227c13f1ce8682363b6cb",
+      "bytes": 119978,
+      "width": 960,
+      "height": 1025,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Caspar_David_Friedrich_-_Cross_in_the_Mountains_(Tetschen_Altar)_-_WGA08237.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "napoleon_crossing_the_alps",
+      "title": "Napoleon Crossing the Alps",
+      "artist": "Jacques-Louis David",
+      "year": "1801",
+      "significance": "Pressing upward across jagged alpine peaks against wind and storm captures fierce resolve and overcoming great difficulty.",
+      "categories": [
+        "stoic",
+        "western_classic"
+      ],
+      "file": "artworks/napoleon_crossing_the_alps.webp",
+      "sha256": "06b7301640bbca67d700d5cd550c2824f97d1d48086306bd980461a126ab7e98",
+      "bytes": 221366,
+      "width": 960,
+      "height": 1169,
+      "source_url": "https://commons.wikimedia.org/wiki/File:David_-_Napoleon_crossing_the_Alps_-_Malmaison2.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "oath_of_the_horatii",
+      "title": "Oath of the Horatii",
+      "artist": "Jacques-Louis David",
+      "year": "1784",
+      "significance": "Brothers swearing solemn loyalty before battle embody duty, sacrifice, and unshakable resolve.",
+      "categories": [
+        "stoic",
+        "western_classic"
+      ],
+      "file": "artworks/oath_of_the_horatii.webp",
+      "sha256": "30e9f96669b3f492b4ffc583e04f0c67a9f7d7c44f6cac261cc7090156047e6b",
+      "bytes": 153310,
+      "width": 960,
+      "height": 740,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Jacques-Louis_David,_Le_Serment_des_Horaces.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "light_of_the_world",
+      "title": "The Light of the World",
+      "artist": "William Holman Hunt",
+      "year": "1853-1854",
+      "significance": "A lantern glowing outside a door with no outer handle reminds us that salvation begins when we open our heart.",
+      "categories": [
+        "bible",
+        "dostoevsky",
+        "western_classic"
+      ],
+      "file": "artworks/light_of_the_world.webp",
+      "sha256": "86d185869d2dfd6498705466573619fd37589f6dd2fc3393fa804f2777f15416",
+      "bytes": 167636,
+      "width": 599,
+      "height": 1200,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Hunt_Light_of_the_World.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "rocky_mountains_landers_peak",
+      "title": "The Rocky Mountains, Lander's Peak",
+      "artist": "Albert Bierstadt",
+      "year": "1863",
+      "significance": "Towering sunlit summits and tranquil waters inspire vision, perseverance, and the strength to keep climbing.",
+      "categories": [
+        "stoic",
+        "western_classic",
+        "bible"
+      ],
+      "file": "artworks/rocky_mountains_landers_peak.webp",
+      "sha256": "1e5aede04b5988c85e1bb856568125b3390cfd28e129d3daec2d1b7a02bc1783",
+      "bytes": 82116,
+      "width": 960,
+      "height": 575,
+      "source_url": "https://commons.wikimedia.org/wiki/File:Albert_Bierstadt_-_The_Rocky_Mountains,_Lander%27s_Peak.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "sierra_nevada",
+      "title": "Among the Sierra Nevada, California",
+      "artist": "Albert Bierstadt",
+      "year": "1868",
+      "significance": "Light breaking across majestic peaks evokes clarity, awe, and the promise beyond hard climbs.",
+      "categories": [
+        "western_classic",
+        "stoic",
+        "bible"
+      ],
+      "file": "artworks/sierra_nevada.webp",
+      "sha256": "8d029140ba55573010f0934fa36bfab7fe23b2872ac511b86a8cc74285728afa",
+      "bytes": 80628,
+      "width": 960,
+      "height": 574,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3AAlbert_Bierstadt_-_Among_the_Sierra_Nevada%2C_California_-_Google_Art_Project.jpg",
+      "license": "Public Domain"
+    },
+    {
+      "id": "fighting_temeraire",
+      "title": "The Fighting Temeraire",
+      "artist": "J. M. W. Turner",
+      "year": "1839",
+      "significance": "A noble vessel gliding through golden dusk honors duty completed and courage carried to the end.",
+      "categories": [
+        "stoic",
+        "western_classic",
+        "dostoevsky"
+      ],
+      "file": "artworks/fighting_temeraire.webp",
+      "sha256": "c2117a6fe0ffc526b8712786808cf0e2ba2937df5467b38c476173e0226b961b",
+      "bytes": 64734,
+      "width": 960,
+      "height": 713,
+      "source_url": "https://commons.wikimedia.org/wiki/File%3AThe_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg",
+      "license": "Public Domain"
+    }
+  ]
+}

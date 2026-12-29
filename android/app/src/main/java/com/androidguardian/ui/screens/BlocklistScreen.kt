@@ -16,6 +16,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
 import com.androidguardian.ui.theme.AccentAmber
+import uniffi.guardian_bridge.isHiddenDefaultUrlPathStr
 
 private val PERMANENT_APP_LABELS = mapOf(
     "com.zhiliaoapp.musically" to "TikTok (Global)",
@@ -41,9 +43,14 @@ private val PERMANENT_APP_LABELS = mapOf(
 fun BlocklistScreen(
     state: GuardianState,
     onAddCustomPackage: (String) -> Unit,
-    onAddDomain: (String) -> Unit
+    onRequestRemovePackage: (String) -> Unit = {},
+    onAddDomain: (String) -> Unit,
+    onRequestRemoveDomain: (String) -> Unit = {},
+    onAddUrlPath: (String) -> Unit = {},
+    onRequestRemoveUrlPath: (String) -> Unit = {}
 ) {
     var domainInput by remember { mutableStateOf("") }
+    var urlPathInput by remember { mutableStateOf("") }
     var packageInput by remember { mutableStateOf("") }
 
     Column(
@@ -53,8 +60,9 @@ fun BlocklistScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Blocked Apps & Domains", style = MaterialTheme.typography.headlineSmall)
+        Text("Blocked Apps, Domains & URL Paths", style = MaterialTheme.typography.headlineSmall)
 
+        // Apps Card
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
@@ -62,7 +70,7 @@ fun BlocklistScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Blocked Apps", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Core apps are permanently locked. Additional apps you add are also permanently blocked.",
+                    "Core apps are permanently locked. Custom apps require a 5-quote challenge to remove.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -84,21 +92,27 @@ fun BlocklistScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Locked",
-                                tint = AccentAmber,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (isPermanentCore) "Permanent" else "Blocked",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AccentAmber
-                            )
+                        if (isPermanentCore) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Locked",
+                                    tint = AccentAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Permanent",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AccentAmber
+                                )
+                            }
+                        } else {
+                            OutlinedButton(onClick = { onRequestRemovePackage(pkg) }) {
+                                Text("Remove (5 Quotes)")
+                            }
                         }
                     }
                 }
@@ -122,6 +136,7 @@ fun BlocklistScreen(
             }
         }
 
+        // Blocked Domains Card
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
@@ -129,7 +144,7 @@ fun BlocklistScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Blocked Domains", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Domains added here are permanently blocked and cannot be removed.",
+                    "Removing a blocked domain requires a 5-quote challenge.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -165,21 +180,64 @@ fun BlocklistScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(domain, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Locked",
-                                    tint = AccentAmber,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Blocked",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = AccentAmber
-                                )
+                            OutlinedButton(onClick = { onRequestRemoveDomain(domain) }) {
+                                Text("Remove (5 Quotes)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Blocked URL Paths Card (hidden baseline paths never displayed here)
+        val visibleUrlPaths = state.blockedUrlPaths.filterNot { path ->
+            runCatching { isHiddenDefaultUrlPathStr(path) }.getOrDefault(false)
+        }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Blocked URL Paths", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Block specific site sections (e.g. example.com/section) without blocking the whole domain. Removing a rule requires 5 quotes.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = urlPathInput,
+                        onValueChange = { urlPathInput = it },
+                        label = { Text("host.com/path") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onAddUrlPath(urlPathInput)
+                            urlPathInput = ""
+                        },
+                        enabled = urlPathInput.isNotBlank()
+                    ) {
+                        Text("Add")
+                    }
+                }
+                if (visibleUrlPaths.isEmpty()) {
+                    Text(
+                        "No custom URL path blocks added yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    visibleUrlPaths.forEach { urlPath ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(urlPath, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            OutlinedButton(onClick = { onRequestRemoveUrlPath(urlPath) }) {
+                                Text("Remove (5 Quotes)")
                             }
                         }
                     }

@@ -89,10 +89,8 @@ if ($readelf) {
 # 4. Regenerate UniFFI Kotlin bindings using workspace-scoped uniffi-bindgen
 Push-Location $RustDir
 try {
-    if (-not (Test-Path $hostLibPath)) {
-        cargo build @profileArgs -p guardian_bridge
-        if ($LASTEXITCODE -ne 0) { throw "Host guardian_bridge build failed." }
-    }
+    cargo build @profileArgs -p guardian_bridge
+    if ($LASTEXITCODE -ne 0) { throw "Host guardian_bridge build failed." }
     cargo run -p uniffi-bindgen -- generate --library $hostLibPath --language kotlin --out-dir $KotlinOutDir
     if ($LASTEXITCODE -ne 0) {
         throw "uniffi-bindgen failed with exit code $LASTEXITCODE"

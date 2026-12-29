@@ -1,0 +1,184 @@
+package com.androidguardian.service
+
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import com.androidguardian.data.GuardianRepository
+import uniffi.guardian_bridge.domainMatchesRule
+import uniffi.guardian_bridge.expandBlockedDomains
+import uniffi.guardian_bridge.isYtProxyHost
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Local DNS-only VpnService (Layer 4):
+ * - Captures DNS queries routed to 10.0.0.2/32 without tunneling general HTTP/media traffic.
+ * - Sinkholes `YOUTUBE_PROXY_DOMAINS` + user `blockedDomains` (and `YOUTUBE_INFRA_DOMAINS` if user
+ *   explicitly blocked `youtube.com`) with NXDOMAIN.
+ * - Detects Private DNS (DoT port 853) and VPN revocation (`onRevoke`) so Accessibility/UI can escalate.
+ */
+class GuardianDnsVpnService : VpnService() {
+    private var vpnInterface: ParcelFileDescriptor? = null
+    private val running = AtomicBoolean(false)
+    private var workerThread: Thread? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopVpn()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startVpnIfNeeded()
+        return START_STICKY
+    }
+
+    override fun onRevoke() {
+        Log.w(TAG, "VPN revoked by OS or another VPN app — escalating Accessibility protection")
+        val repo = GuardianRepository.getInstance(applicationContext)
+        repo.setVpnRevoked(true)
+        repo.setVpnActive(false)
+        stopVpn()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        stopVpn()
+        super.onDestroy()
+    }
+
+    private fun startVpnIfNeeded() {
+        if (running.get()) return
+        val repo = GuardianRepository.getInstance(applicationContext)
+        val pfd = runCatching {
+            Builder()
+                .setSession("Android Guardian DNS Filter")
+                .addAddress("10.0.0.1", 32)
+                .addDnsServer("10.0.0.2")
+                .addRoute("10.0.0.2", 32)
+                .setBlocking(true)
+                .establish()
+        }.onFailure {
+            Log.w(TAG, "Failed to establish local DNS VPN", it)
+        }.getOrNull() ?: return
+
+        vpnInterface = pfd
+        running.set(true)
+        repo.setVpnRevoked(false)
+        repo.setVpnActive(true)
+
+        val thread = Thread({
+            runDnsLoop(pfd, repo)
+        }, "GuardianDnsVpnThread")
+        thread.isDaemon = true
+        workerThread = thread
+        thread.start()
+    }
+
+    private fun runDnsLoop(pfd: ParcelFileDescriptor, repo: GuardianRepository) {
+        val input = FileInputStream(pfd.fileDescriptor)
+        val output = FileOutputStream(pfd.fileDescriptor)
+        val buffer = ByteArray(4096)
+        val upstreamAddr = runCatching { InetAddress.getByName(UPSTREAM_DNS_IP) }.getOrNull()
+
+        while (running.get()) {
+            val readLen = runCatching { input.read(buffer) }.getOrDefault(-1)
+            if (readLen <= 0) {
+                if (!running.get()) break
+                continue
+            }
+            val parsed = DnsPacketParser.parseIpv4UdpDns(buffer, readLen) ?: continue
+            val nowSec = repo.effectiveNowEpochSec()
+            val state = repo.state.value
+            val paused = state.isPaused(nowSec)
+            val blocked = !paused && shouldSinkholeDomain(
+                qname = parsed.qname,
+                userDomains = state.blockedDomains,
+                youtubeGuardEnabled = state.youtubeGuardEnabled
+            )
+
+            val responseDns = if (blocked) {
+                DnsPacketParser.buildNxdomainDnsPayload(parsed.dnsPayload)
+            } else {
+                forwardUpstreamDns(parsed.dnsPayload, upstreamAddr)
+                    ?: continue
+            }
+
+            val ipPacket = DnsPacketParser.buildIpv4UdpResponse(parsed, responseDns)
+            runCatching { output.write(ipPacket) }
+        }
+    }
+
+    private fun forwardUpstreamDns(queryPayload: ByteArray, upstreamAddr: InetAddress?): ByteArray? {
+        val addr = upstreamAddr ?: return null
+        return runCatching {
+            DatagramSocket().use { socket ->
+                protect(socket)
+                socket.soTimeout = 2_000
+                val req = DatagramPacket(queryPayload, queryPayload.size, addr, 53)
+                socket.send(req)
+                val respBuf = ByteArray(1500)
+                val respPacket = DatagramPacket(respBuf, respBuf.size)
+                socket.receive(respPacket)
+                respBuf.copyOfRange(0, respPacket.length)
+            }
+        }.getOrNull()
+    }
+
+    private fun stopVpn() {
+        running.set(false)
+        runCatching { vpnInterface?.close() }
+        vpnInterface = null
+        workerThread?.interrupt()
+        workerThread = null
+        GuardianRepository.getInstance(applicationContext).setVpnActive(false)
+    }
+
+    companion object {
+        private const val TAG = "GuardianDnsVpnService"
+        private const val UPSTREAM_DNS_IP = "185.228.168.10" // CleanBrowsing Adult Filter IPv4
+        const val ACTION_START = "com.androidguardian.action.START_DNS_VPN"
+        const val ACTION_STOP = "com.androidguardian.action.STOP_DNS_VPN"
+
+        fun shouldSinkholeDomain(
+            qname: String,
+            userDomains: List<String>,
+            youtubeGuardEnabled: Boolean
+        ): Boolean {
+            val host = qname.trim().trimEnd('.').lowercase()
+            if (host.isEmpty()) return false
+            if (youtubeGuardEnabled && runCatching { isYtProxyHost(host) }.getOrDefault(false)) {
+                return true
+            }
+            val effective = runCatching {
+                expandBlockedDomains(userDomains, youtubeGuardEnabled)
+            }.getOrDefault(userDomains)
+            return effective.any { rule ->
+                runCatching { domainMatchesRule(host, rule) }.getOrDefault(false)
+            }
+        }
+
+        fun isPrivateDnsActive(context: Context): Boolean =
+            runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val lp = cm?.getLinkProperties(cm.activeNetwork)
+                lp?.isPrivateDnsActive == true
+            }.getOrDefault(false)
+
+        fun stopIfRunning(context: Context) {
+            runCatching {
+                context.startService(
+                    Intent(context, GuardianDnsVpnService::class.java).apply {
+                        action = ACTION_STOP
+                    }
+                )
+            }
+        }
+    }
+}

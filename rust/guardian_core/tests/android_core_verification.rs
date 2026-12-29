@@ -7,16 +7,18 @@ use guardian_core::domain::normalize_domain;
 use guardian_core::hmac_util::{compute_hmac_hex, generate_key, verify_hmac_hex};
 use guardian_core::keywords::normalize_keyword;
 use guardian_core::quote_challenge::{
-    AudioManifest, MicSkipExtraQuoteMode, QuoteBank, QuoteCategory, QuoteChallengeManager,
-    RecentQuoteHistory, DEFAULT_PAUSE_BUMP_QUOTES, DEFAULT_PAUSE_MIN_QUOTES,
-    DEFAULT_RECENT_HISTORY_SIZE, DEFAULT_SEGMENT_COOLDOWN_SECS, DEFAULT_UNINSTALL_QUOTES,
-    SESSION_INACTIVITY_TIMEOUT_SECS,
+    base_quote_count, days_from_civil, select_quote_of_the_day_index, AudioManifest,
+    MicSkipExtraQuoteMode, QuoteBank, QuoteCategory, QuoteChallengeManager, RecentQuoteHistory,
+    DEFAULT_PAUSE_BUMP_QUOTES, DEFAULT_PAUSE_MIN_QUOTES, DEFAULT_RECENT_HISTORY_SIZE,
+    DEFAULT_SEGMENT_COOLDOWN_SECS, DEFAULT_UNINSTALL_QUOTES, SESSION_INACTIVITY_TIMEOUT_SECS,
 };
+use guardian_core::challenge::ChallengeActionKind;
 use guardian_core::speech_verify::{verify_spoken_quote, SpeechVerifyConfig, TranscriptionOutput};
-use guardian_core::url_path::{normalize_url_path, url_matches_path_rule};
+use guardian_core::url_path::{is_hidden_default_url_path, normalize_url_path, url_matches_path_rule};
 use guardian_core::youtube::{
-    extract_youtube_video_id, YoutubeWatchBudget, DEFAULT_YT_BUDGET_WINDOW_SECS,
-    DEFAULT_YT_OVERRIDE_COOLDOWN_SECS, DEFAULT_YT_UNPRODUCTIVE_LIMIT_SECS,
+    expand_effective_blocked_domains, extract_youtube_video_id, is_youtube_proxy_url,
+    YoutubeWatchBudget, DEFAULT_YT_BUDGET_WINDOW_SECS, DEFAULT_YT_OVERRIDE_COOLDOWN_SECS,
+    DEFAULT_YT_UNPRODUCTIVE_LIMIT_SECS,
 };
 
 #[test]
@@ -41,7 +43,9 @@ fn android_core_normalizers_and_url_rules() {
 fn android_core_quote_bank_v2_policy_contract() {
     let bank = QuoteBank::embedded();
     assert_eq!(bank.schema_version, 2);
-    assert_eq!(bank.quotes.len(), 398);
+    assert_eq!(bank.quotes.len(), 338);
+    assert_eq!(base_quote_count(&bank, ChallengeActionKind::RemoveDomain), 5);
+    assert_eq!(base_quote_count(&bank, ChallengeActionKind::RemoveUrlPath), 5);
     assert_eq!(bank.policy.pause_min_quotes, DEFAULT_PAUSE_MIN_QUOTES);
     assert_eq!(bank.policy.pause_short_bump_quotes, DEFAULT_PAUSE_BUMP_QUOTES);
     assert_eq!(bank.policy.uninstall_quotes, DEFAULT_UNINSTALL_QUOTES);
@@ -52,6 +56,14 @@ fn android_core_quote_bank_v2_policy_contract() {
         MicSkipExtraQuoteMode::OncePerSession
     );
     assert_eq!(SESSION_INACTIVITY_TIMEOUT_SECS, 300);
+
+    let day = days_from_civil(2026, 12, 29);
+    assert!(select_quote_of_the_day_index(bank.quotes.len(), day, 0).is_some());
+    assert!(is_hidden_default_url_path("store.steampowered.com/adultonly"));
+    assert!(is_youtube_proxy_url("https://yewtu.be/watch?v=dQw4w9WgXcQ"));
+    let expanded = expand_effective_blocked_domains(&[], true);
+    assert!(expanded.contains(&"yewtu.be".to_string()));
+    assert!(!expanded.contains(&"youtube.com".to_string()));
 
     let mut mgr = QuoteChallengeManager::embedded(
         RecentQuoteHistory::new(75),

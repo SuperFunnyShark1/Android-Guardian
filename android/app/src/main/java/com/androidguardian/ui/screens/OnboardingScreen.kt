@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.androidguardian.BuildConfig
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.DeviceOwnerPolicy
@@ -73,7 +74,8 @@ fun OnboardingScreen(
     onSetProductionLockdownDebugging: (Boolean) -> Unit = {},
     onSetProductionLockdownFactoryReset: (Boolean) -> Unit = {},
     onRequestPauseProtection: () -> Unit = {},
-    onRequestReleaseDeviceOwner: () -> Unit = {}
+    onRequestReleaseDeviceOwner: () -> Unit = {},
+    onPrepareFastDevUninstall: () -> Boolean = { false }
 ) {
     val context = LocalContext.current
     val isPaused = state.isPaused(nowEpochSec)
@@ -539,6 +541,45 @@ fun OnboardingScreen(
                     label = "Debug Recovery Only (requires android:testOnly=true)",
                     command = "adb shell dpm remove-active-admin com.androidguardian/.service.GuardianDeviceAdminReceiver"
                 )
+            }
+        }
+
+        // TODO: remove before final release — development & testing fast uninstall card
+        if (BuildConfig.DEBUG) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Developer Testing Only (Remove Before Release)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AccentAmber
+                    )
+                    Text(
+                        "Clears Device Owner / Device Admin, stops local DNS VPN, disarms Tamper Guard, and launches Android uninstall immediately without challenges.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            onPrepareFastDevUninstall()
+                            val deleteIntent = Intent(
+                                Intent.ACTION_DELETE,
+                                Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            val fallbackIntent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            launchSettingsWithFallbacks(context, listOf(deleteIntent, fallbackIntent))
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = DangerCrimson),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Fast Uninstall (Skip All Challenges)")
+                    }
+                }
             }
         }
 

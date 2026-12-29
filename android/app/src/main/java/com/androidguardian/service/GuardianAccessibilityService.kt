@@ -7,20 +7,24 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.androidguardian.data.BrowserYoutubeHint
 import com.androidguardian.data.GuardianRepository
+import com.androidguardian.data.GuardianState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import uniffi.guardian_bridge.domainMatchesRule
 import uniffi.guardian_bridge.extractYtVideoId
+import uniffi.guardian_bridge.hiddenDefaultUrlPathsList
+import uniffi.guardian_bridge.isYtProxyUrl
+import uniffi.guardian_bridge.urlMatchesPath
 
 class GuardianAccessibilityService : AccessibilityService() {
     private lateinit var repository: GuardianRepository
     private lateinit var selectors: ReelsSelectors
     private lateinit var reelsTracker: ReelsScrollTracker
     private var serviceScope: CoroutineScope? = null
-    private var lastScopedPackages: Set<String> = emptySet()
     private var lastSettingsBlockToastMs: Long = 0L
+    private var lastBypassBlockToastMs: Long = 0L
     private var lastSettingsWindowClass: String? = null
 
     override fun onServiceConnected() {
@@ -34,7 +38,7 @@ class GuardianAccessibilityService : AccessibilityService() {
         selectors = runCatching { ReelsSelectors.fromJson(rawSelectors) }.getOrDefault(ReelsSelectors())
 
         val initialState = repository.state.value
-        val nowSec = System.currentTimeMillis() / 1000L
+        val nowSec = repository.effectiveNowEpochSec()
         val reelsStatus = initialState.reelsStatusAt(nowSec)
         reelsTracker = ReelsScrollTracker(
             selectors = selectors,
@@ -42,23 +46,23 @@ class GuardianAccessibilityService : AccessibilityService() {
             initialWindowStartedAtEpochSec = reelsStatus.windowStartedAtEpochSec
         )
 
-        updateScopedPackages(initialState.blockedPackages)
+        // Monitor all packages dynamically so sideloaded/randomized YouTube alternatives
+        // (ReVanced, NewPipe, LibreTube, Grayjay, etc.) are caught immediately.
+        serviceInfo?.let { info ->
+            info.packageNames = null
+            runCatching { serviceInfo = info }
+        }
 
         serviceScope?.cancel()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         serviceScope = scope
-        scope.launch {
-            repository.state.collect { state ->
-                updateScopedPackages(state.blockedPackages)
-            }
-        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         if (::repository.isInitialized) {
             repository.setAccessibilityConnected(false)
             val state = repository.state.value
-            val nowSec = System.currentTimeMillis() / 1000L
+            val nowSec = repository.effectiveNowEpochSec()
             if (state.isTamperGuardActive(nowSec)) {
                 AccessibilitySelfHealer.attemptSelfHeal(
                     context = applicationContext,
@@ -82,49 +86,54 @@ class GuardianAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun updateScopedPackages(blockedPackages: List<String>) {
-        val merged = (BASE_SCOPED_PACKAGES + blockedPackages).distinct()
-        val mergedSet = merged.toSet()
-        if (mergedSet == lastScopedPackages) return
-        val info = serviceInfo ?: return
-        info.packageNames = merged.toTypedArray()
-        runCatching { serviceInfo = info }
-        lastScopedPackages = mergedSet
-    }
-
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || !::repository.isInitialized) return
         val pkg = event.packageName?.toString() ?: return
         val state = repository.state.value
         val nowMs = System.currentTimeMillis()
-        val nowSec = nowMs / 1000L
+        val nowSec = repository.effectiveNowEpochSec()
 
         if (state.isPaused(nowSec)) return
 
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                if (state.blockedPackages.contains(pkg)) {
-                    performGlobalAction(GLOBAL_ACTION_HOME)
-                    Toast.makeText(this, "Blocked by Android Guardian", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                if (pkg == SETTINGS_PACKAGE) {
-                    event.className?.toString()?.takeIf { it.isNotBlank() }?.let {
-                        lastSettingsWindowClass = it
-                    }
-                    if (state.isTamperGuardActive(nowSec) && checkAndBlockSettingsTamper(event)) return
-                } else if (pkg == YOUTUBE_PACKAGE) {
-                    extractYouTubeTitleHint(event.source ?: rootInActiveWindow)?.let { title ->
-                        repository.updateForegroundYoutubeTitleHint(title, nowMs)
-                    }
-                } else if (pkg in BROWSER_PACKAGES) {
-                    inspectBrowserUrl(pkg, event.source ?: rootInActiveWindow, nowMs)
-                }
+        val isBrowser = pkg in YouTubeAntiBypassDetector.KNOWN_BROWSER_PACKAGES || pkg in EXTRA_WEBVIEW_BROWSERS
+        val isInstaller = pkg in PACKAGE_INSTALLER_PACKAGES
+        val isSettings = pkg == SETTINGS_PACKAGE
+        val isInstagram = pkg == selectors.packageName
+        val isYoutube = pkg == YOUTUBE_PACKAGE
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (repository.isPackageBlocked(pkg, nowSec)) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                showBlockedToast("Blocked by Android Guardian")
+                return
             }
+            if (isSettings) {
+                event.className?.toString()?.takeIf { it.isNotBlank() }?.let {
+                    lastSettingsWindowClass = it
+                }
+                if (state.isTamperGuardActive(nowSec) && checkAndBlockSettingsTamper(event)) return
+            } else if (isInstaller && state.isTamperGuardActive(nowSec)) {
+                if (checkAndBlockPackageInstaller(event, state)) return
+            } else if (isYoutube) {
+                extractYouTubeTitleHint(event.source ?: rootInActiveWindow)?.let { title ->
+                    repository.updateForegroundYoutubeTitleHint(title, nowMs)
+                }
+            } else if (isBrowser) {
+                inspectBrowserUrl(pkg, state, event.source ?: rootInActiveWindow, nowMs, nowSec)
+            }
+            return
+        }
+
+        // Fast O(1) exit for scrolled/content events on unrelated apps
+        if (!isSettings && !isInstagram && !isYoutube && !isBrowser && !isInstaller) return
+
+        when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_SCROLLED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (pkg == SETTINGS_PACKAGE) {
+                if (isSettings) {
                     if (state.isTamperGuardActive(nowSec) && checkAndBlockSettingsTamper(event)) return
-                } else if (pkg == selectors.packageName) {
+                } else if (isInstaller && state.isTamperGuardActive(nowSec)) {
+                    if (checkAndBlockPackageInstaller(event, state)) return
+                } else if (isInstagram) {
                     val viewId = event.source?.viewIdResourceName
                     val sig = extractReelSignature(event.source)
                     when (val d = reelsTracker.onScrollEvent(pkg, viewId, sig, nowMs)) {
@@ -142,12 +151,12 @@ class GuardianAccessibilityService : AccessibilityService() {
                         }
                         ReelsDecision.Ignored -> Unit
                     }
-                } else if (pkg == YOUTUBE_PACKAGE) {
+                } else if (isYoutube) {
                     extractYouTubeTitleHint(event.source ?: rootInActiveWindow)?.let { title ->
                         repository.updateForegroundYoutubeTitleHint(title, nowMs)
                     }
-                } else if (pkg in BROWSER_PACKAGES) {
-                    inspectBrowserUrl(pkg, event.source ?: rootInActiveWindow, nowMs)
+                } else if (isBrowser) {
+                    inspectBrowserUrl(pkg, state, event.source ?: rootInActiveWindow, nowMs, nowSec)
                 }
             }
         }
@@ -215,9 +224,86 @@ class GuardianAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun inspectBrowserUrl(pkg: String, root: AccessibilityNodeInfo?, nowMs: Long) {
+    private fun showBlockedToast(message: String) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastBypassBlockToastMs >= 2_000L) {
+            lastBypassBlockToastMs = nowMs
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun checkAndBlockPackageInstaller(event: AccessibilityEvent, state: GuardianState): Boolean {
+        val texts = collectShallowSettingsTexts(event).map { it.lowercase() }
+        val joined = texts.joinToString(" ")
+        if (joined.contains("android guardian") && (joined.contains("uninstall") || joined.contains("remove"))) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            showBlockedToast("Uninstall protected by Android Guardian")
+            return true
+        }
+        if (state.youtubeGuardEnabled) {
+            val matchedToken = YouTubeAntiBypassDetector.HIGH_CONFIDENCE_TOKENS.firstOrNull { tok ->
+                joined.contains(tok)
+            } ?: listOf("microg", "gmscore").firstOrNull { joined.contains(it) }
+            if (matchedToken != null) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                showBlockedToast("Blocked YouTube bypass installer ($matchedToken)")
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun inspectBrowserUrl(
+        pkg: String,
+        state: GuardianState,
+        root: AccessibilityNodeInfo?,
+        nowMs: Long,
+        nowSec: Long
+    ) {
         if (root == null) return
         val urlText = findBrowserUrlText(root) ?: return
+        val urlLower = urlText.trim().lowercase()
+
+        // Block extension management pages during active tamper guard
+        if (state.isTamperGuardActive(nowSec) && BLOCKED_BROWSER_INTERNAL_URLS.any { urlLower.startsWith(it) }) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            showBlockedToast("Browser extensions protected by Android Guardian")
+            return
+        }
+
+        // Layer 5: Immediate block for Invidious / Piped / downloader proxy URLs
+        if (state.youtubeGuardEnabled && runCatching { isYtProxyUrl(urlText) }.getOrDefault(false)) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            showBlockedToast("Blocked YouTube proxy/downloader site")
+            return
+        }
+
+        // Enforce blocked domains, user URL paths, and hidden baseline URL paths
+        val candidateHost = extractHostFromUrlText(urlLower)
+        if (candidateHost != null && state.blockedDomains.any { d ->
+                runCatching { domainMatchesRule(candidateHost, d) }.getOrDefault(false)
+            }
+        ) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            showBlockedToast("Blocked domain: $candidateHost")
+            return
+        }
+
+        val allUrlRules = state.blockedUrlPaths + runCatching { hiddenDefaultUrlPathsList() }.getOrDefault(emptyList())
+        if (allUrlRules.any { rule -> runCatching { urlMatchesPath(urlText, rule) }.getOrDefault(false) }) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            showBlockedToast("Blocked URL path")
+            return
+        }
+
         val videoId = runCatching { extractYtVideoId(urlText) }.getOrNull() ?: return
         repository.updateBrowserYoutubeHint(
             BrowserYoutubeHint(
@@ -229,6 +315,14 @@ class GuardianAccessibilityService : AccessibilityService() {
         )
     }
 
+    private fun extractHostFromUrlText(urlLower: String): String? {
+        if (urlLower.isEmpty() || urlLower.any { it.isWhitespace() }) return null
+        val noScheme = urlLower.substringAfter("://", urlLower)
+        val authority = noScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        val host = authority.substringAfterLast('@').substringBefore(':').trimEnd('.')
+        return host.takeIf { it.contains('.') }
+    }
+
     private fun findBrowserUrlText(root: AccessibilityNodeInfo): String? {
         for (urlBarId in BROWSER_URL_BAR_IDS) {
             val nodes = runCatching { root.findAccessibilityNodeInfosByViewId(urlBarId) }.getOrNull()
@@ -236,7 +330,12 @@ class GuardianAccessibilityService : AccessibilityService() {
             if (!text.isNullOrEmpty()) return text
         }
         val directText = root.text?.toString()?.trim()
-        if (!directText.isNullOrEmpty() && (directText.contains("youtube.com", ignoreCase = true) || directText.contains("youtu.be", ignoreCase = true))) {
+        if (!directText.isNullOrEmpty() && (
+                directText.contains("youtube.com", ignoreCase = true) ||
+                    directText.contains("youtu.be", ignoreCase = true) ||
+                    runCatching { isYtProxyUrl(directText) }.getOrDefault(false)
+                )
+        ) {
             return directText
         }
         return null
@@ -262,27 +361,24 @@ class GuardianAccessibilityService : AccessibilityService() {
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
         private const val SETTINGS_PACKAGE = "com.android.settings"
 
-        private val BROWSER_PACKAGES = setOf(
-            "com.android.chrome",
-            "org.mozilla.firefox",
-            "com.sec.android.app.sbrowser",
-            "com.microsoft.emmx",
-            "com.brave.browser"
+        private val EXTRA_WEBVIEW_BROWSERS = setOf(
+            "org.lineageos.jelly",
+            "com.hsv.freeadblockerbrowser"
         )
 
-        private val BASE_SCOPED_PACKAGES = listOf(
-            "com.zhiliaoapp.musically",
-            "com.ss.android.ugc.trill",
-            "com.twitter.android",
-            "com.reddit.frontpage",
-            "com.instagram.android",
-            "com.google.android.youtube",
-            "com.android.chrome",
-            "org.mozilla.firefox",
-            "com.sec.android.app.sbrowser",
-            "com.microsoft.emmx",
-            "com.brave.browser",
-            "com.android.settings"
+        private val PACKAGE_INSTALLER_PACKAGES = setOf(
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.samsung.android.packageinstaller"
+        )
+
+        private val BLOCKED_BROWSER_INTERNAL_URLS = listOf(
+            "about:addons",
+            "about:config",
+            "chrome://extensions",
+            "edge://extensions",
+            "brave://extensions",
+            "kiwi://extensions"
         )
 
         private val YOUTUBE_TITLE_VIEW_IDS = listOf(
@@ -293,10 +389,27 @@ class GuardianAccessibilityService : AccessibilityService() {
 
         private val BROWSER_URL_BAR_IDS = listOf(
             "com.android.chrome:id/url_bar",
+            "com.chrome.beta:id/url_bar",
+            "com.chrome.dev:id/url_bar",
+            "com.chrome.canary:id/url_bar",
             "com.brave.browser:id/url_bar",
+            "com.brave.browser_beta:id/url_bar",
+            "com.brave.browser_nightly:id/url_bar",
             "com.microsoft.emmx:id/url_bar",
+            "com.vivaldi.browser:id/url_bar",
+            "com.opera.browser:id/url_field",
+            "com.opera.gx:id/url_field",
+            "com.kiwibrowser.browser:id/url_bar",
+            "org.cromite.cromite:id/url_bar",
+            "org.bromite.bromite:id/url_bar",
+            "com.duckduckgo.mobile.android:id/omnibarTextInput",
             "com.sec.android.app.sbrowser:id/location_bar_edit_text",
-            "org.mozilla.firefox:id/mozac_browser_toolbar_url_view"
+            "com.sec.android.app.sbrowser.beta:id/location_bar_edit_text",
+            "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.firefox_beta:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.fenix:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.focus:id/mozac_browser_toolbar_url_view",
+            "io.github.forkmaintainers.iceraven:id/mozac_browser_toolbar_url_view"
         )
     }
 }

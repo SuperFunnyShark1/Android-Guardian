@@ -41,9 +41,14 @@ class DeviceOwnerAndSelfHealTest {
     fun buildsNormalizedDeduplicatedChromeUrlBlocklist() {
         val list = DeviceOwnerPolicy.buildChromeUrlBlocklist(
             blockedDomains = listOf("  HTTPS://TikTok.com/ ", "reddit.com", "tiktok.com", ""),
-            blockedUrlPaths = listOf("http://youtube.com/shorts", "bad host with space")
+            blockedUrlPaths = listOf("http://youtube.com/shorts", "bad host with space"),
+            youtubeProxyDomains = listOf("yewtu.be", "piped.video"),
+            hiddenDefaultUrlPaths = listOf("store.steampowered.com/adultonly")
         )
-        assertEquals(listOf("tiktok.com", "reddit.com", "youtube.com/shorts"), list)
+        assertEquals(
+            listOf("tiktok.com", "reddit.com", "youtube.com/shorts", "yewtu.be", "piped.video", "store.steampowered.com/adultonly"),
+            list
+        )
     }
 
     @Test

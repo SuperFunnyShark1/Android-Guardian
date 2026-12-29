@@ -1,4 +1,23 @@
-//! URL-path normalization and matching (platform-agnostic).
+//! URL-path normalization, matching, and hidden baseline rules (platform-agnostic).
+
+/// Built-in default adult store URL-path blocks enforced internally without
+/// exposing them in user-editable blocklist UI.
+pub const HIDDEN_DEFAULT_URL_PATHS: &[&str] = &[
+    "store.steampowered.com/adultonly",
+    "store.steampowered.com/account/preferences",
+    "store.steampowered.com/category/hentai",
+];
+
+pub fn hidden_default_url_paths() -> &'static [&'static str] {
+    HIDDEN_DEFAULT_URL_PATHS
+}
+
+/// Returns `true` if `canonical_path` is one of the built-in hidden default
+/// URL-path blocks.
+pub fn is_hidden_default_url_path(canonical_path: &str) -> bool {
+    let norm = canonical_path.trim().to_ascii_lowercase();
+    HIDDEN_DEFAULT_URL_PATHS.iter().any(|p| *p == norm)
+}
 
 /// Normalizes a user-supplied URL-path block entry into canonical lowercase
 /// `host/path` form (no scheme, no leading `www.`, no query/fragment, no
@@ -107,5 +126,14 @@ mod tests {
         ));
         assert!(!url_matches_path_rule("https://instagram.com/reelsextra", rule));
         assert!(!url_matches_path_rule("https://instagram.com/profile", rule));
+    }
+
+    #[test]
+    fn hidden_default_url_path_matches_case_insensitively() {
+        for entry in hidden_default_url_paths() {
+            assert!(is_hidden_default_url_path(entry));
+            assert!(is_hidden_default_url_path(&entry.to_ascii_uppercase()));
+        }
+        assert!(!is_hidden_default_url_path("example.com/section"));
     }
 }

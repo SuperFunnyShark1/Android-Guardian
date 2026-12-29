@@ -31,6 +31,8 @@ data class ReelsWindowStatus(
 data class GuardianState(
     val blockedPackages: List<String>,
     val blockedDomains: List<String>,
+    val blockedUrlPaths: List<String> = emptyList(),
+    val allowedBypassPackages: List<String> = emptyList(),
     val youtubeGuardEnabled: Boolean,
     val reelsWatchedInWindow: Int,
     val reelsWindowStartedAtEpochSec: Long?,
@@ -39,7 +41,8 @@ data class GuardianState(
     val privateDnsFilterMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
     val productionLockdownDebugging: Boolean = false,
     val productionLockdownFactoryReset: Boolean = false,
-    val setupCompleted: Boolean = false
+    val setupCompleted: Boolean = false,
+    val qotdCommittedDayNum: Long? = null
 ) {
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
@@ -124,6 +127,8 @@ class GuardianStateStore(private val context: Context) {
             GuardianState(
                 blockedPackages = enforcedPackages,
                 blockedDomains = obj.optJSONArray("blocked_domains").toStringList(),
+                blockedUrlPaths = obj.optJSONArray("blocked_url_paths").toStringList(),
+                allowedBypassPackages = obj.optJSONArray("allowed_bypass_packages").toStringList(),
                 youtubeGuardEnabled = obj.optBoolean("youtube_guard_enabled", true),
                 reelsWatchedInWindow = watchedInWindow,
                 reelsWindowStartedAtEpochSec = windowStarted,
@@ -132,7 +137,8 @@ class GuardianStateStore(private val context: Context) {
                 privateDnsFilterMode = PrivateDnsFilterMode.fromId(obj.optString("private_dns_mode", "adult")),
                 productionLockdownDebugging = obj.optBoolean("production_lockdown_debugging", false),
                 productionLockdownFactoryReset = obj.optBoolean("production_lockdown_factory_reset", false),
-                setupCompleted = obj.optBoolean("setup_completed", false)
+                setupCompleted = obj.optBoolean("setup_completed", false),
+                qotdCommittedDayNum = if (obj.isNull("qotd_committed_day_num") || !obj.has("qotd_committed_day_num")) null else obj.optLong("qotd_committed_day_num")
             )
         }.getOrElse { defaultState() }
     }
@@ -144,6 +150,8 @@ class GuardianStateStore(private val context: Context) {
         val payloadObj = JSONObject().apply {
             put("blocked_packages", JSONArray(enforcedState.blockedPackages))
             put("blocked_domains", JSONArray(enforcedState.blockedDomains))
+            put("blocked_url_paths", JSONArray(enforcedState.blockedUrlPaths))
+            put("allowed_bypass_packages", JSONArray(enforcedState.allowedBypassPackages))
             put("youtube_guard_enabled", enforcedState.youtubeGuardEnabled)
             put("reels_watched_in_window", enforcedState.reelsWatchedInWindow.coerceAtLeast(0))
             if (enforcedState.reelsWindowStartedAtEpochSec != null) {
@@ -161,6 +169,11 @@ class GuardianStateStore(private val context: Context) {
             put("production_lockdown_debugging", enforcedState.productionLockdownDebugging)
             put("production_lockdown_factory_reset", enforcedState.productionLockdownFactoryReset)
             put("setup_completed", enforcedState.setupCompleted)
+            if (enforcedState.qotdCommittedDayNum != null) {
+                put("qotd_committed_day_num", enforcedState.qotdCommittedDayNum)
+            } else {
+                put("qotd_committed_day_num", JSONObject.NULL)
+            }
         }
         val payload = payloadObj.toString()
         val key = getOrCreateKeyHexLocked()
@@ -188,6 +201,8 @@ class GuardianStateStore(private val context: Context) {
         return GuardianState(
             blockedPackages = enforcePermanentPackages(defaultPkgs),
             blockedDomains = def.optJSONArray("blocked_domains").toStringList(),
+            blockedUrlPaths = emptyList(),
+            allowedBypassPackages = emptyList(),
             youtubeGuardEnabled = def.optBoolean("youtube_guard_enabled", true),
             reelsWatchedInWindow = 0,
             reelsWindowStartedAtEpochSec = null,
@@ -196,7 +211,8 @@ class GuardianStateStore(private val context: Context) {
             privateDnsFilterMode = PrivateDnsFilterMode.ADULT,
             productionLockdownDebugging = false,
             productionLockdownFactoryReset = false,
-            setupCompleted = false
+            setupCompleted = false,
+            qotdCommittedDayNum = null
         )
     }
 

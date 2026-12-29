@@ -57,10 +57,12 @@ object DeviceOwnerPolicy {
 
     fun buildChromeUrlBlocklist(
         blockedDomains: List<String>,
-        blockedUrlPaths: List<String> = emptyList()
+        blockedUrlPaths: List<String> = emptyList(),
+        youtubeProxyDomains: List<String> = emptyList(),
+        hiddenDefaultUrlPaths: List<String> = emptyList()
     ): List<String> {
         val normalized = LinkedHashSet<String>()
-        for (raw in blockedDomains + blockedUrlPaths) {
+        for (raw in blockedDomains + blockedUrlPaths + youtubeProxyDomains + hiddenDefaultUrlPaths) {
             var s = raw.trim().lowercase()
             if (s.isEmpty()) continue
             s = s.removePrefix("https://").removePrefix("http://").trim().trimEnd('/')
@@ -71,7 +73,12 @@ object DeviceOwnerPolicy {
         return normalized.toList()
     }
 
-    fun computeEnforcementPlan(state: GuardianState, nowEpochSec: Long): ExpectedEnforcementPlan {
+    fun computeEnforcementPlan(
+        state: GuardianState,
+        nowEpochSec: Long,
+        youtubeProxyDomains: List<String> = emptyList(),
+        hiddenDefaultUrlPaths: List<String> = emptyList()
+    ): ExpectedEnforcementPlan {
         if (state.isPaused(nowEpochSec)) {
             return ExpectedEnforcementPlan(
                 uninstallBlocked = true,
@@ -103,13 +110,19 @@ object DeviceOwnerPolicy {
             toClear.add(UserManager.DISALLOW_FACTORY_RESET)
         }
 
+        val effectiveProxies = if (state.youtubeGuardEnabled) youtubeProxyDomains else emptyList()
         return ExpectedEnforcementPlan(
             uninstallBlocked = true,
             userRestrictionsToAdd = toAdd,
             userRestrictionsToClear = toClear,
             privateDnsHost = state.privateDnsFilterMode.host,
             suspendBlockedPackages = true,
-            chromeUrlBlocklist = buildChromeUrlBlocklist(state.blockedDomains)
+            chromeUrlBlocklist = buildChromeUrlBlocklist(
+                blockedDomains = state.blockedDomains,
+                blockedUrlPaths = state.blockedUrlPaths,
+                youtubeProxyDomains = effectiveProxies,
+                hiddenDefaultUrlPaths = hiddenDefaultUrlPaths
+            )
         )
     }
 
@@ -180,7 +193,13 @@ class DeviceOwnerManager(private val context: Context) {
                 PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
 
-    fun applyEnforcement(state: GuardianState, nowEpochSec: Long): DeviceOwnerStatus =
+    fun applyEnforcement(
+        state: GuardianState,
+        nowEpochSec: Long,
+        extraBlockedPackages: Set<String> = emptySet(),
+        youtubeProxyDomains: List<String> = emptyList(),
+        hiddenDefaultUrlPaths: List<String> = emptyList()
+    ): DeviceOwnerStatus =
         synchronized(enforcementLock) {
             val manager = dpm
             val owner = isDeviceOwner()
@@ -196,7 +215,12 @@ class DeviceOwnerManager(private val context: Context) {
                 return@synchronized readStatus(state)
             }
 
-            val plan = DeviceOwnerPolicy.computeEnforcementPlan(state, nowEpochSec)
+            val plan = DeviceOwnerPolicy.computeEnforcementPlan(
+                state = state,
+                nowEpochSec = nowEpochSec,
+                youtubeProxyDomains = youtubeProxyDomains,
+                hiddenDefaultUrlPaths = hiddenDefaultUrlPaths
+            )
 
             runCatching {
                 manager.setUninstallBlocked(adminComponent, context.packageName, plan.uninstallBlocked)
@@ -252,11 +276,28 @@ class DeviceOwnerManager(private val context: Context) {
                 }.onFailure { Log.w(TAG, "addUserRestriction($restriction) failed", it) }
             }
 
-            val targetPackages = state.blockedPackages
+            val effectivePackages = if (state.youtubeGuardEnabled) {
+                state.blockedPackages + extraBlockedPackages
+            } else {
+                state.blockedPackages
+            }
+            val targetPackages = effectivePackages
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && it != context.packageName }
                 .distinct()
                 .toTypedArray()
+
+            // If YouTube guard was turned off, ensure extra bypass packages are unsuspended.
+            if (!state.youtubeGuardEnabled && extraBlockedPackages.isNotEmpty()) {
+                val toUnsuspend = extraBlockedPackages
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it !in state.blockedPackages && it != context.packageName }
+                    .distinct()
+                    .toTypedArray()
+                if (toUnsuspend.isNotEmpty()) {
+                    runCatching { manager.setPackagesSuspended(adminComponent, toUnsuspend, false) }
+                }
+            }
 
             if (targetPackages.isNotEmpty()) {
                 runCatching {
@@ -363,6 +404,23 @@ class DeviceOwnerManager(private val context: Context) {
             val released = !isDeviceOwner()
             Log.i(TAG, "releaseDeviceOwnerAfterChallenge: released=$released")
             released
+        }
+
+    /**
+     * Development-only helper for fast uninstall: clears Device Owner if active OR
+     * removes non-owner Device Admin so Android's uninstall dialog proceeds immediately.
+     */
+    fun releaseAllForFastDevUninstall(blockedPackages: List<String>): Boolean =
+        synchronized(enforcementLock) {
+            val manager = dpm ?: return@synchronized true
+            if (isDeviceOwner()) {
+                releaseDeviceOwnerAfterChallenge(blockedPackages)
+            }
+            if (isAdminActive()) {
+                runCatching { manager.removeActiveAdmin(adminComponent) }
+                    .onFailure { Log.w(TAG, "removeActiveAdmin failed during fast dev uninstall", it) }
+            }
+            !isDeviceOwner() && !isAdminActive()
         }
 
     fun readStatus(state: GuardianState): DeviceOwnerStatus {

@@ -1,7 +1,11 @@
 package com.androidguardian.ui.screens
 
+import android.app.Activity
 import android.content.Intent
+import android.net.VpnService
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +45,8 @@ import com.androidguardian.data.ActiveYoutubePlayback
 import com.androidguardian.data.EvalLogEntry
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
+import com.androidguardian.service.GuardianDnsVpnService
+import com.androidguardian.service.YouTubeBypassScanResult
 import com.androidguardian.ui.theme.AccentAmber
 import com.androidguardian.ui.theme.AccentEmerald
 import com.androidguardian.ui.theme.DangerCrimson
@@ -55,6 +61,14 @@ fun YoutubeReelsScreen(
     activePlayback: ActiveYoutubePlayback?,
     notificationAccessGranted: Boolean,
     notificationListenerConnected: Boolean,
+    youtubeBypassScan: YouTubeBypassScanResult = YouTubeBypassScanResult(),
+    vpnActive: Boolean = false,
+    vpnRevoked: Boolean = false,
+    privateDnsActiveOnNetwork: Boolean = false,
+    clockTamperDetected: Boolean = false,
+    onRefreshBypassScan: () -> Unit = {},
+    onAllowBypassPackage: (String) -> Unit = {},
+    onBlockBypassPackage: (String) -> Unit = {},
     onRequestDisableYoutubeGuard: () -> Unit,
     onManualCheck: (String, String, String) -> Unit
 ) {
@@ -62,6 +76,19 @@ fun YoutubeReelsScreen(
     var urlInput by remember { mutableStateOf("") }
     var titleInput by remember { mutableStateOf("") }
     var descInput by remember { mutableStateOf("") }
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            runCatching {
+                context.startService(
+                    Intent(context, GuardianDnsVpnService::class.java).apply {
+                        action = GuardianDnsVpnService.ACTION_START
+                    }
+                )
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -202,6 +229,132 @@ fun YoutubeReelsScreen(
                 if (state.youtubeGuardEnabled) {
                     OutlinedButton(onClick = onRequestDisableYoutubeGuard) {
                         Text("Disable Guard (Challenge-gated)")
+                    }
+                }
+            }
+        }
+
+        // Six-Layer YouTube Anti-Bypass & Local DNS VPN card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("YouTube Alternative Anti-Bypass", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(onClick = onRefreshBypassScan) {
+                        Text("Re-scan")
+                    }
+                }
+                Text(
+                    text = "Blocks ReVanced, Vanced, NewPipe, LibreTube, Grayjay, SmartTube, MicroG/GmsCore, custom YouTube intent handlers, and 49 Invidious/Piped proxy domains.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (clockTamperDetected) {
+                    Text(
+                        text = "Clock tampering detected (>300s jump) — budget & cooldown clamped to monotonic clock.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DangerCrimson
+                    )
+                }
+
+                if (vpnRevoked) {
+                    Text(
+                        text = "Local DNS VPN was revoked by OS or another VPN — Accessibility URL proxy blocking escalated.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DangerCrimson
+                    )
+                } else if (privateDnsActiveOnNetwork) {
+                    Text(
+                        text = "Private DNS (DoT) is active on this network. Local DNS VPN is bypassed by DoT; Accessibility + CleanBrowsing DoT remain active.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AccentAmber
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (vpnActive) {
+                                GuardianDnsVpnService.stopIfRunning(context)
+                            } else {
+                                val prep = VpnService.prepare(context)
+                                if (prep == null) {
+                                    runCatching {
+                                        context.startService(
+                                            Intent(context, GuardianDnsVpnService::class.java).apply {
+                                                action = GuardianDnsVpnService.ACTION_START
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    vpnPermissionLauncher.launch(prep)
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (vpnActive) "Stop Local DNS Filter" else "Start Local DNS Filter (VPN)")
+                    }
+                }
+
+                if (youtubeBypassScan.detectedEntries.isEmpty()) {
+                    Text(
+                        text = "0 YouTube alternative/patcher apps detected on device.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AccentEmerald
+                    )
+                } else {
+                    Text(
+                        text = "Detected & Blocked Alternatives (${youtubeBypassScan.detectedEntries.size}):",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DangerCrimson,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    youtubeBypassScan.detectedEntries.forEach { app ->
+                        Text(
+                            text = "• ${app.appLabel} (${app.packageName}) — ${app.reason}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                if (youtubeBypassScan.observeAlerts.isNotEmpty()) {
+                    Text(
+                        text = "Observe Alerts (Verify before blocking):",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AccentAmber,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    youtubeBypassScan.observeAlerts.forEach { alert ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(alert.appLabel, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "${alert.packageName} • ${alert.reason}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { onAllowBypassPackage(alert.packageName) }) {
+                                    Text("Allow")
+                                }
+                                OutlinedButton(onClick = { onBlockBypassPackage(alert.packageName) }) {
+                                    Text("Block")
+                                }
+                            }
+                        }
                     }
                 }
             }
