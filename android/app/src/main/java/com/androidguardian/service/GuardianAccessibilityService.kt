@@ -59,7 +59,7 @@ class GuardianAccessibilityService : AccessibilityService() {
             repository.setAccessibilityConnected(false)
             val state = repository.state.value
             val nowSec = System.currentTimeMillis() / 1000L
-            if (!state.isPaused(nowSec)) {
+            if (state.isTamperGuardActive(nowSec)) {
                 AccessibilitySelfHealer.attemptSelfHeal(
                     context = applicationContext,
                     state = state,
@@ -112,7 +112,7 @@ class GuardianAccessibilityService : AccessibilityService() {
                     event.className?.toString()?.takeIf { it.isNotBlank() }?.let {
                         lastSettingsWindowClass = it
                     }
-                    if (checkAndBlockSettingsTamper(event)) return
+                    if (state.isTamperGuardActive(nowSec) && checkAndBlockSettingsTamper(event)) return
                 } else if (pkg == YOUTUBE_PACKAGE) {
                     extractYouTubeTitleHint(event.source ?: rootInActiveWindow)?.let { title ->
                         repository.updateForegroundYoutubeTitleHint(title, nowMs)
@@ -123,7 +123,7 @@ class GuardianAccessibilityService : AccessibilityService() {
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 if (pkg == SETTINGS_PACKAGE) {
-                    if (checkAndBlockSettingsTamper(event)) return
+                    if (state.isTamperGuardActive(nowSec) && checkAndBlockSettingsTamper(event)) return
                 } else if (pkg == selectors.packageName) {
                     val viewId = event.source?.viewIdResourceName
                     val sig = extractReelSignature(event.source)

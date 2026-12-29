@@ -519,7 +519,7 @@ class YouTubeMediaTracker(
         }
 
         if (!isPaused) {
-            if (!repository.accessibilityConnected.value) {
+            if (state.isTamperGuardActive(nowSec) && !repository.accessibilityConnected.value) {
                 AccessibilitySelfHealer.attemptSelfHeal(
                     context = context,
                     state = state,

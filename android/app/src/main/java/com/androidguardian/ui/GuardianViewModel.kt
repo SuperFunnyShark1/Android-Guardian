@@ -16,6 +16,8 @@ import com.androidguardian.data.GuardianState
 import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.DeviceOwnerStatus
+import com.androidguardian.service.SetupStepCheck
+import com.androidguardian.service.SetupWizardVerifier
 import com.androidguardian.youtube.FetchedVideoMeta
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +77,29 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         GuardianRepository.isAccessibilityServiceEnabled(application)
     )
     val accessibilityAccessGranted: StateFlow<Boolean> = _accessibilityAccessGranted.asStateFlow()
+
+    private val _setupCheck = MutableStateFlow(
+        SetupWizardVerifier.evaluateRuntime(
+            context = application,
+            state = repository.state.value,
+            deviceOwnerStatus = repository.deviceOwnerStatus.value,
+            accessibilityConnected = repository.accessibilityConnected.value,
+            notificationListenerConnected = repository.notificationListenerConnected.value
+        )
+    )
+    val setupCheck: StateFlow<SetupStepCheck> = _setupCheck.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.deviceOwnerStatus.collect { refreshSetupCheck() }
+        }
+        viewModelScope.launch {
+            repository.accessibilityConnected.collect { refreshSetupCheck() }
+        }
+        viewModelScope.launch {
+            repository.notificationListenerConnected.collect { refreshSetupCheck() }
+        }
+    }
 
     private val _challenge = MutableStateFlow<ActiveChallengeState?>(null)
     val challenge: StateFlow<ActiveChallengeState?> = _challenge.asStateFlow()
@@ -137,7 +162,21 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun setPrivateDnsFilterMode(mode: PrivateDnsFilterMode) {
         repository.mutateState { it.copy(privateDnsFilterMode = mode) }
+        refreshServicePermissions()
         _bannerMessage.value = "Private DNS set to ${mode.label} (${mode.host})."
+    }
+
+    fun activateTamperGuardIfVerified(): Boolean {
+        refreshServicePermissions()
+        val check = _setupCheck.value
+        if (!SetupWizardVerifier.canArmTamperGuard(check)) {
+            _bannerMessage.value =
+                "Complete and verify all 4 setup steps before activating Tamper Guard (${check.completedCount}/4)."
+            return false
+        }
+        repository.mutateState { it.copy(setupCompleted = true) }
+        _bannerMessage.value = "All 4 setup steps verified — Tamper Guard is now active."
+        return true
     }
 
     fun setProductionLockdownDebugging(enabled: Boolean) {
@@ -162,6 +201,18 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         val app = getApplication<Application>()
         _notificationAccessGranted.value = GuardianRepository.isNotificationListenerEnabled(app)
         _accessibilityAccessGranted.value = GuardianRepository.isAccessibilityServiceEnabled(app)
+        refreshSetupCheck()
+    }
+
+    private fun refreshSetupCheck() {
+        val app = getApplication<Application>()
+        _setupCheck.value = SetupWizardVerifier.evaluateRuntime(
+            context = app,
+            state = state.value,
+            deviceOwnerStatus = deviceOwnerStatus.value,
+            accessibilityConnected = accessibilityConnected.value,
+            notificationListenerConnected = notificationListenerConnected.value
+        )
     }
 
     fun trimMemory() {

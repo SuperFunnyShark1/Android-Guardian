@@ -38,10 +38,14 @@ data class GuardianState(
     val youtubeBudgetJson: String,
     val privateDnsFilterMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
     val productionLockdownDebugging: Boolean = false,
-    val productionLockdownFactoryReset: Boolean = false
+    val productionLockdownFactoryReset: Boolean = false,
+    val setupCompleted: Boolean = false
 ) {
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
+
+    fun isTamperGuardActive(nowEpochSec: Long): Boolean =
+        setupCompleted && !isPaused(nowEpochSec)
 
     fun reelsStatusAt(nowEpochSec: Long): ReelsWindowStatus {
         val start = reelsWindowStartedAtEpochSec
@@ -127,7 +131,8 @@ class GuardianStateStore(private val context: Context) {
                 youtubeBudgetJson = obj.optString("youtube_budget_json", ytBudgetDefaultJson()),
                 privateDnsFilterMode = PrivateDnsFilterMode.fromId(obj.optString("private_dns_mode", "adult")),
                 productionLockdownDebugging = obj.optBoolean("production_lockdown_debugging", false),
-                productionLockdownFactoryReset = obj.optBoolean("production_lockdown_factory_reset", false)
+                productionLockdownFactoryReset = obj.optBoolean("production_lockdown_factory_reset", false),
+                setupCompleted = obj.optBoolean("setup_completed", false)
             )
         }.getOrElse { defaultState() }
     }
@@ -155,6 +160,7 @@ class GuardianStateStore(private val context: Context) {
             put("private_dns_mode", enforcedState.privateDnsFilterMode.id)
             put("production_lockdown_debugging", enforcedState.productionLockdownDebugging)
             put("production_lockdown_factory_reset", enforcedState.productionLockdownFactoryReset)
+            put("setup_completed", enforcedState.setupCompleted)
         }
         val payload = payloadObj.toString()
         val key = getOrCreateKeyHexLocked()
@@ -189,7 +195,8 @@ class GuardianStateStore(private val context: Context) {
             youtubeBudgetJson = ytBudgetDefaultJson(),
             privateDnsFilterMode = PrivateDnsFilterMode.ADULT,
             productionLockdownDebugging = false,
-            productionLockdownFactoryReset = false
+            productionLockdownFactoryReset = false,
+            setupCompleted = false
         )
     }
 

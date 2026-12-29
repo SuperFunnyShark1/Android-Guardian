@@ -34,7 +34,8 @@ class DeviceOwnerInstrumentedTest {
             youtubeBudgetJson = "{}",
             privateDnsFilterMode = PrivateDnsFilterMode.ADULT,
             productionLockdownDebugging = false,
-            productionLockdownFactoryReset = false
+            productionLockdownFactoryReset = false,
+            setupCompleted = true
         )
 
         val initialStatus = manager.readStatus(state)

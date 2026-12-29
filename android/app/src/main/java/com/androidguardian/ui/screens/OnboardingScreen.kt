@@ -1,9 +1,11 @@
 package com.androidguardian.ui.screens
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.UserManager
 import android.provider.Settings
 import android.widget.Toast
@@ -16,7 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
@@ -26,11 +31,17 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +52,7 @@ import com.androidguardian.data.GuardianState
 import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.DeviceOwnerStatus
+import com.androidguardian.service.SetupStepCheck
 import com.androidguardian.ui.theme.AccentAmber
 import com.androidguardian.ui.theme.AccentEmerald
 import com.androidguardian.ui.theme.DangerCrimson
@@ -49,11 +61,14 @@ import com.androidguardian.ui.theme.DangerCrimson
 fun OnboardingScreen(
     state: GuardianState,
     deviceOwnerStatus: DeviceOwnerStatus,
+    setupCheck: SetupStepCheck = SetupStepCheck(),
     nowEpochSec: Long,
     accessibilityAccessGranted: Boolean = false,
     accessibilityConnected: Boolean = false,
     notificationAccessGranted: Boolean = false,
     notificationListenerConnected: Boolean = false,
+    onRefreshSetupChecks: () -> Unit = {},
+    onActivateTamperGuard: () -> Unit = {},
     onSetPrivateDnsFilterMode: (PrivateDnsFilterMode) -> Unit = {},
     onSetProductionLockdownDebugging: (Boolean) -> Unit = {},
     onSetProductionLockdownFactoryReset: (Boolean) -> Unit = {},
@@ -62,6 +77,7 @@ fun OnboardingScreen(
 ) {
     val context = LocalContext.current
     val isPaused = state.isPaused(nowEpochSec)
+    val tamperGuardActive = state.isTamperGuardActive(nowEpochSec)
 
     Column(
         modifier = Modifier
@@ -70,7 +86,264 @@ fun OnboardingScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Permissions & Setup", style = MaterialTheme.typography.headlineSmall)
+        Text("Guided Setup & Protection", style = MaterialTheme.typography.headlineSmall)
+
+        // Setup Progress & Tamper Guard Gate Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${setupCheck.completedCount} / ${setupCheck.totalSteps} Steps Verified",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = when {
+                            tamperGuardActive -> "Tamper Guard Active"
+                            state.setupCompleted && isPaused -> "Tamper Guard Paused"
+                            else -> "Setup Mode (Tamper Blocking Off)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (tamperGuardActive) AccentEmerald else AccentAmber
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { setupCheck.completedCount.toFloat() / setupCheck.totalSteps.toFloat() },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = if (setupCheck.allVerified) AccentEmerald else AccentAmber
+                )
+
+                Text(
+                    text = when {
+                        tamperGuardActive ->
+                            "Settings tamper blocking is armed and protecting Accessibility, Notification Access, Battery, Private DNS, and App Info. Use Challenge-gated Pause if you need to change Settings."
+                        state.setupCompleted && isPaused ->
+                            "Protection is temporarily paused. Settings tamper blocking will re-arm automatically when the pause expires."
+                        else ->
+                            "Settings tamper blocking stays OFF until all 4 steps below are completed and verified, so you can open Battery and Private DNS settings freely."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRefreshSetupChecks,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Re-check Status")
+                    }
+                    if (!state.setupCompleted) {
+                        Button(
+                            onClick = onActivateTamperGuard,
+                            enabled = setupCheck.allVerified,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                if (setupCheck.allVerified) {
+                                    "Activate Tamper Guard"
+                                } else {
+                                    "Complete All 4 Steps (${setupCheck.completedCount}/4)"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 1: Accessibility Service
+        GuidedSetupStepCard(
+            stepNumber = 1,
+            title = "Accessibility Service",
+            verified = setupCheck.accessibilityVerified,
+            defaultExpanded = !setupCheck.accessibilityVerified && setupCheck.nextPendingStepIndex == 0,
+            statusDetail = when {
+                accessibilityConnected -> "Verified — Enabled & Connected"
+                accessibilityAccessGranted -> "Verified — Enabled (Connecting...)"
+                else -> "Action Needed — Service Not Enabled"
+            },
+            summary = "Monitors blocked apps, Instagram Reels 15/6h cap, browser YouTube URLs, and (after setup) guards Settings against tampering.",
+            tutorialSteps = listOf(
+                "Tap 'Open Accessibility Settings' below.",
+                "Select 'Downloaded apps' or 'Installed apps' (on Samsung One UI).",
+                "Tap 'Android Guardian App & Reels Guard'.",
+                "Turn the switch ON and tap 'Allow' on the confirmation prompt, then return here."
+            ),
+            actions = {
+                Button(
+                    onClick = { launchSettingsIntent(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open Accessibility Settings")
+                }
+            }
+        )
+
+        // Step 2: Notification Access
+        GuidedSetupStepCard(
+            stepNumber = 2,
+            title = "Notification Access",
+            verified = setupCheck.notificationAccessVerified,
+            defaultExpanded = !setupCheck.notificationAccessVerified && setupCheck.nextPendingStepIndex == 1,
+            statusDetail = when {
+                notificationListenerConnected -> "Verified — Enabled & Connected"
+                notificationAccessGranted -> "Verified — Enabled (Connecting...)"
+                else -> "Action Needed — Notification Access Off"
+            },
+            summary = "Reads active YouTube MediaSession playback metadata in foreground and background without wake locks.",
+            tutorialSteps = listOf(
+                "Tap 'Open Notification Access' below.",
+                "Find 'Android Guardian YouTube Media Tracker' in the list.",
+                "Toggle it ON and confirm 'Allow', then return here."
+            ),
+            actions = {
+                Button(
+                    onClick = { launchSettingsIntent(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open Notification Access")
+                }
+            }
+        )
+
+        // Step 3: Battery Unrestricted
+        GuidedSetupStepCard(
+            stepNumber = 3,
+            title = "Battery Unrestricted",
+            verified = setupCheck.batteryUnrestrictedVerified,
+            defaultExpanded = !setupCheck.batteryUnrestrictedVerified && setupCheck.nextPendingStepIndex == 2,
+            statusDetail = if (setupCheck.batteryUnrestrictedVerified) {
+                "Verified — Ignoring Battery Optimizations"
+            } else {
+                "Action Needed — Battery Optimization Active"
+            },
+            summary = "Stops Android / Samsung One UI from putting Android Guardian's background guards to sleep during long sessions.",
+            tutorialSteps = listOf(
+                "Tap 'Allow Unrestricted Battery' below and choose 'Allow' in the system prompt.",
+                "If the prompt does not appear or shows the full app list: switch the filter to 'All apps', find 'Android Guardian', and set it to 'Don't optimize' / 'Unrestricted'.",
+                "On Samsung One UI: also tap 'Open App Battery Settings' -> 'Battery' -> choose 'Unrestricted' (and add Android Guardian under Device care -> Never auto sleeping apps)."
+            ),
+            actions = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val direct = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            launchSettingsWithFallbacks(context, listOf(direct, fallback))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Allow Unrestricted Battery")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val appDetails = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            launchSettingsWithFallbacks(context, listOf(appDetails, fallback))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open App Battery Settings")
+                    }
+                }
+            }
+        )
+
+        // Step 4: Private DNS (CleanBrowsing)
+        GuidedSetupStepCard(
+            stepNumber = 4,
+            title = "Private DNS (CleanBrowsing)",
+            verified = setupCheck.privateDnsVerified,
+            defaultExpanded = !setupCheck.privateDnsVerified && setupCheck.nextPendingStepIndex == 3,
+            statusDetail = when {
+                setupCheck.privateDnsAutoManagedByDeviceOwner ->
+                    "Verified — Auto-locked by Device Owner (${setupCheck.currentPrivateDnsHost ?: state.privateDnsFilterMode.host})"
+                setupCheck.privateDnsVerified ->
+                    "Verified — ${setupCheck.currentPrivateDnsHost ?: state.privateDnsFilterMode.host}"
+                else ->
+                    "Action Needed — Current: ${setupCheck.currentPrivateDnsMode ?: "Automatic/Off"} (expected ${state.privateDnsFilterMode.host})"
+            },
+            summary = "Blocks adult domains system-wide via DNS-over-TLS without a local VPN slot.",
+            tutorialSteps = listOf(
+                "Pick Adult Filter or Family Filter below, then tap 'Copy Hostname'.",
+                "Tap 'Open Private DNS Settings' below (if it opens Network/Wireless Settings, tap 'Private DNS' or 'More connection settings' -> 'Private DNS').",
+                "Select 'Private DNS provider hostname', paste '${state.privateDnsFilterMode.host}', and tap Save.",
+                "Return here and tap 'Re-check Status' (or provision Device Owner so Guardian locks it automatically)."
+            ),
+            extraContent = {
+                Text("Filter Mode", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrivateDnsFilterMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.privateDnsFilterMode == mode,
+                            onClick = { onSetPrivateDnsFilterMode(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = "Hostname: ${state.privateDnsFilterMode.host}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    color = AccentAmber
+                )
+            },
+            actions = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(
+                                ClipData.newPlainText("Private DNS Hostname", state.privateDnsFilterMode.host)
+                            )
+                            Toast.makeText(
+                                context,
+                                "Copied ${state.privateDnsFilterMode.host}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Copy Hostname")
+                    }
+                    Button(
+                        onClick = {
+                            launchSettingsWithFallbacks(
+                                context,
+                                listOf(
+                                    Intent("android.settings.PRIVATE_DNS_SETTINGS"),
+                                    Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                                    Intent(Settings.ACTION_SETTINGS)
+                                )
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Open Private DNS Settings")
+                    }
+                }
+            }
+        )
 
         // Protection Tier & Device Owner Enforcement Card
         Card(
@@ -108,11 +381,13 @@ fun OnboardingScreen(
                     } else if (deviceOwnerStatus.isDeviceOwner) {
                         if (isPaused) {
                             "Device Owner active — enforcement temporarily paused."
+                        } else if (!state.setupCompleted) {
+                            "Device Owner active — App Controls remain unlocked until all 4 setup steps are verified."
                         } else {
                             "Tamper-resistant OS enforcement is active."
                         }
                     } else {
-                        "Standard mode can be bypassed via Settings/Uninstall. Provision Device Owner via ADB for OS-level lock."
+                        "Standard mode relies on Accessibility Tamper Guard once setup completes. Provision Device Owner via ADB for OS-level lock."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -162,20 +437,6 @@ fun OnboardingScreen(
                     "Accessibility Self-Heal (WRITE_SECURE_SETTINGS)",
                     deviceOwnerStatus.writeSecureSettingsGranted
                 )
-
-                if (deviceOwnerStatus.isDeviceOwner) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                    Text("Managed Private DNS Filter", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PrivateDnsFilterMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = state.privateDnsFilterMode == mode,
-                                onClick = { onSetPrivateDnsFilterMode(mode) },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
-                }
 
                 if (!isPaused) {
                     OutlinedButton(
@@ -281,54 +542,6 @@ fun OnboardingScreen(
             }
         }
 
-        ChecklistCard(
-            title = "1. Accessibility Service",
-            description = "Scoped to blocked apps, Instagram Reels, YouTube, supported browsers, and Settings tamper guard.",
-            statusText = when {
-                accessibilityConnected -> "Enabled & Connected"
-                accessibilityAccessGranted -> "Enabled (Connecting...)"
-                else -> "Not Enabled"
-            },
-            statusOk = accessibilityAccessGranted || accessibilityConnected,
-            actionLabel = "Open Accessibility Settings"
-        ) {
-            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-
-        ChecklistCard(
-            title = "2. Notification Listener",
-            description = "Tracks active YouTube MediaSession playback (foreground & background) without wake locks.",
-            statusText = when {
-                notificationListenerConnected -> "Enabled & Connected"
-                notificationAccessGranted -> "Enabled (Connecting...)"
-                else -> "Not Enabled"
-            },
-            statusOk = notificationAccessGranted || notificationListenerConnected,
-            actionLabel = "Open Notification Access"
-        ) {
-            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-
-        ChecklistCard(
-            title = "3. Battery Unrestricted",
-            description = "Prevents Android from killing the background guards during long sessions.",
-            statusText = null,
-            statusOk = true,
-            actionLabel = "Open Battery Settings"
-        ) {
-            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        }
-
-        ChecklistCard(
-            title = "4. Private DNS Setup",
-            description = "Automatically locked when Device Owner is active; manual CleanBrowsing setup in Standard mode.",
-            statusText = null,
-            statusOk = true,
-            actionLabel = "Open Wireless Settings"
-        ) {
-            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-        }
-
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
@@ -347,6 +560,124 @@ fun OnboardingScreen(
             }
         }
     }
+}
+
+@Composable
+private fun GuidedSetupStepCard(
+    stepNumber: Int,
+    title: String,
+    verified: Boolean,
+    defaultExpanded: Boolean,
+    statusDetail: String,
+    summary: String,
+    tutorialSteps: List<String>,
+    extraContent: (@Composable () -> Unit)? = null,
+    actions: @Composable () -> Unit
+) {
+    var tutorialExpanded by rememberSaveable(stepNumber) { mutableStateOf(defaultExpanded) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (verified) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Verified",
+                            tint = AccentEmerald
+                        )
+                    }
+                    Text(
+                        text = "Step $stepNumber: $title",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Text(
+                    text = if (verified) "Verified" else "Action Needed",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (verified) AccentEmerald else AccentAmber
+                )
+            }
+
+            Text(
+                text = statusDetail,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (verified) AccentEmerald else AccentAmber
+            )
+
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            TextButton(
+                onClick = { tutorialExpanded = !tutorialExpanded },
+                modifier = Modifier.align(Alignment.Start)
+            ) {
+                Text(if (tutorialExpanded) "Hide Tutorial" else "Show Tutorial")
+                Icon(
+                    imageVector = if (tutorialExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null
+                )
+            }
+
+            if (tutorialExpanded) {
+                Column(
+                    modifier = Modifier.padding(start = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    tutorialSteps.forEachIndexed { idx, stepText ->
+                        Text(
+                            text = "${idx + 1}. $stepText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            if (extraContent != null) {
+                extraContent()
+            }
+
+            actions()
+        }
+    }
+}
+
+private fun launchSettingsIntent(context: Context, intent: Intent) {
+    launchSettingsWithFallbacks(context, listOf(intent, Intent(Settings.ACTION_SETTINGS)))
+}
+
+private fun launchSettingsWithFallbacks(context: Context, candidates: List<Intent>) {
+    for (intent in candidates) {
+        val launched = runCatching {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrElse { err ->
+            if (err is ActivityNotFoundException || err is SecurityException) {
+                false
+            } else {
+                false
+            }
+        }
+        if (launched) return
+    }
+    Toast.makeText(context, "Unable to open Settings screen on this device.", Toast.LENGTH_SHORT).show()
 }
 
 @Composable
@@ -390,42 +721,6 @@ private fun AdbCommandCopyRow(context: Context, label: String, command: String) 
             Toast.makeText(context, "Copied ADB command", Toast.LENGTH_SHORT).show()
         }) {
             Icon(Icons.Default.ContentCopy, contentDescription = "Copy command")
-        }
-    }
-}
-
-@Composable
-private fun ChecklistCard(
-    title: String,
-    description: String,
-    statusText: String?,
-    statusOk: Boolean,
-    actionLabel: String,
-    onClick: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                if (statusText != null) {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (statusOk) AccentEmerald else AccentAmber
-                    )
-                }
-            }
-            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(onClick = onClick) {
-                Text(actionLabel)
-            }
         }
     }
 }

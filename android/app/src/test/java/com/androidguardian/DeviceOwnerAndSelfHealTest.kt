@@ -7,6 +7,7 @@ import com.androidguardian.data.GuardianStateStore
 import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.AccessibilitySelfHealer
 import com.androidguardian.service.DeviceOwnerPolicy
+import com.androidguardian.service.SetupWizardVerifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -20,7 +21,8 @@ class DeviceOwnerAndSelfHealTest {
         pausedUntil: Long? = null,
         dnsMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
         lockDebugging: Boolean = false,
-        lockReset: Boolean = false
+        lockReset: Boolean = false,
+        setupCompleted: Boolean = true
     ) = GuardianState(
         blockedPackages = GuardianStateStore.PERMANENT_BLOCKED_PACKAGES,
         blockedDomains = listOf("tiktok.com", "https://www.reddit.com/"),
@@ -31,7 +33,8 @@ class DeviceOwnerAndSelfHealTest {
         youtubeBudgetJson = "{}",
         privateDnsFilterMode = dnsMode,
         productionLockdownDebugging = lockDebugging,
-        productionLockdownFactoryReset = lockReset
+        productionLockdownFactoryReset = lockReset,
+        setupCompleted = setupCompleted
     )
 
     @Test
@@ -266,5 +269,110 @@ class DeviceOwnerAndSelfHealTest {
                 restrictions = emptySet()
             )
         )
+    }
+
+    @Test
+    fun tamperGuardAndAppControlsStayDisarmedUntilSetupCompleted() {
+        val now = 1_700_000_000L
+
+        val incomplete = sampleState(setupCompleted = false)
+        assertFalse(incomplete.isTamperGuardActive(now))
+
+        val incompletePlan = DeviceOwnerPolicy.computeEnforcementPlan(incomplete, now)
+        assertFalse(UserManager.DISALLOW_APPS_CONTROL in incompletePlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_APPS_CONTROL in incompletePlan.userRestrictionsToClear)
+        assertTrue(UserManager.DISALLOW_CONFIG_PRIVATE_DNS in incompletePlan.userRestrictionsToAdd)
+        assertTrue(incompletePlan.uninstallBlocked)
+
+        val completed = sampleState(setupCompleted = true)
+        assertTrue(completed.isTamperGuardActive(now))
+
+        val pausedAfterSetup = sampleState(pausedUntil = now + 900L, setupCompleted = true)
+        assertFalse(pausedAfterSetup.isTamperGuardActive(now))
+    }
+
+    @Test
+    fun setupWizardVerifierChecksPrivateDnsAndGatesTamperGuard() {
+        // Private DNS matching
+        assertTrue(
+            SetupWizardVerifier.isPrivateDnsConfigured(
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                systemMode = "hostname",
+                systemSpecifier = "adult-filter-dns.cleanbrowsing.org",
+                deviceOwnerEnforced = false
+            )
+        )
+        assertTrue(
+            SetupWizardVerifier.isPrivateDnsConfigured(
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                systemMode = "hostname",
+                systemSpecifier = "family-filter-dns.cleanbrowsing.org",
+                deviceOwnerEnforced = false
+            )
+        )
+        assertFalse(
+            SetupWizardVerifier.isPrivateDnsConfigured(
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                systemMode = "opportunistic",
+                systemSpecifier = null,
+                deviceOwnerEnforced = false
+            )
+        )
+        assertFalse(
+            SetupWizardVerifier.isPrivateDnsConfigured(
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                systemMode = "hostname",
+                systemSpecifier = "dns.google",
+                deviceOwnerEnforced = false
+            )
+        )
+        assertTrue(
+            SetupWizardVerifier.isPrivateDnsConfigured(
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                systemMode = null,
+                systemSpecifier = null,
+                deviceOwnerEnforced = true
+            )
+        )
+
+        // Step gating
+        val step0 = SetupWizardVerifier.evaluate(
+            accessibilityReady = false,
+            notificationAccessReady = false,
+            batteryUnrestrictedReady = false,
+            expectedPrivateDnsHost = "adult-filter-dns.cleanbrowsing.org",
+            systemPrivateDnsMode = null,
+            systemPrivateDnsSpecifier = null,
+            deviceOwnerPrivateDnsEnforced = false
+        )
+        assertEquals(0, step0.completedCount)
+        assertEquals(0, step0.nextPendingStepIndex)
+        assertFalse(SetupWizardVerifier.canArmTamperGuard(step0))
+
+        val step2 = SetupWizardVerifier.evaluate(
+            accessibilityReady = true,
+            notificationAccessReady = true,
+            batteryUnrestrictedReady = false,
+            expectedPrivateDnsHost = "adult-filter-dns.cleanbrowsing.org",
+            systemPrivateDnsMode = "opportunistic",
+            systemPrivateDnsSpecifier = null,
+            deviceOwnerPrivateDnsEnforced = false
+        )
+        assertEquals(2, step2.completedCount)
+        assertEquals(2, step2.nextPendingStepIndex)
+        assertFalse(SetupWizardVerifier.canArmTamperGuard(step2))
+
+        val step4 = SetupWizardVerifier.evaluate(
+            accessibilityReady = true,
+            notificationAccessReady = true,
+            batteryUnrestrictedReady = true,
+            expectedPrivateDnsHost = "adult-filter-dns.cleanbrowsing.org",
+            systemPrivateDnsMode = "hostname",
+            systemPrivateDnsSpecifier = "adult-filter-dns.cleanbrowsing.org",
+            deviceOwnerPrivateDnsEnforced = false
+        )
+        assertEquals(4, step4.completedCount)
+        assertNull(step4.nextPendingStepIndex)
+        assertTrue(SetupWizardVerifier.canArmTamperGuard(step4))
     }
 }

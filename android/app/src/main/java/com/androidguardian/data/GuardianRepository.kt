@@ -2,6 +2,8 @@ package com.androidguardian.data
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.ConnectivityManager
+import android.os.PowerManager
 import android.provider.Settings
 import com.androidguardian.service.DeviceOwnerManager
 import com.androidguardian.service.DeviceOwnerStatus
@@ -159,7 +161,8 @@ class GuardianRepository private constructor(private val appContext: Context) {
                 current.pausedUntilEpochSec != updated.pausedUntilEpochSec ||
                 current.privateDnsFilterMode != updated.privateDnsFilterMode ||
                 current.productionLockdownDebugging != updated.productionLockdownDebugging ||
-                current.productionLockdownFactoryReset != updated.productionLockdownFactoryReset
+                current.productionLockdownFactoryReset != updated.productionLockdownFactoryReset ||
+                current.setupCompleted != updated.setupCompleted
             store.save(updated)
             _state.value = updated
             updated
@@ -317,6 +320,33 @@ class GuardianRepository private constructor(private val appContext: Context) {
                 ComponentName.unflattenFromString(entry)?.let { it == target } == true ||
                     entry.contains(target.className)
             }
+        }
+
+        fun isBatteryOptimizationIgnored(context: Context): Boolean =
+            runCatching {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }.getOrDefault(false)
+
+        fun readSystemPrivateDns(context: Context): Pair<String?, String?> {
+            val mode = runCatching {
+                Settings.Global.getString(context.contentResolver, "private_dns_mode")?.trim()
+            }.getOrNull()
+            val specifier = runCatching {
+                Settings.Global.getString(context.contentResolver, "private_dns_specifier")?.trim()
+            }.getOrNull()
+            if (!specifier.isNullOrBlank()) {
+                return mode to specifier
+            }
+            val linkHost = runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val lp = cm?.getLinkProperties(cm.activeNetwork)
+                lp?.privateDnsServerName?.trim()?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+            if (!linkHost.isNullOrBlank()) {
+                return (mode?.takeIf { it.isNotBlank() } ?: "hostname") to linkHost
+            }
+            return mode to specifier
         }
     }
 }

@@ -86,6 +86,11 @@ object DeviceOwnerPolicy {
         val toAdd = LinkedHashSet(CORE_USER_RESTRICTIONS)
         val toClear = LinkedHashSet<String>()
 
+        if (!state.setupCompleted) {
+            toAdd.remove(UserManager.DISALLOW_APPS_CONTROL)
+            toClear.add(UserManager.DISALLOW_APPS_CONTROL)
+        }
+
         if (state.productionLockdownDebugging) {
             toAdd.add(UserManager.DISALLOW_DEBUGGING_FEATURES)
         } else {

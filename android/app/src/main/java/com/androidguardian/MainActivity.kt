@@ -61,7 +61,9 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshFromDisk()
         val state = viewModel.state.value
         val nowSec = viewModel.nowEpochSec()
-        AccessibilitySelfHealer.attemptSelfHeal(applicationContext, state, nowSec)
+        if (state.isTamperGuardActive(nowSec)) {
+            AccessibilitySelfHealer.attemptSelfHeal(applicationContext, state, nowSec)
+        }
         viewModel.refreshServicePermissions()
         viewModel.syncDeviceOwnerEnforcementAsync()
         if (GuardianRepository.isNotificationListenerEnabled(this)) {
@@ -98,6 +100,7 @@ class MainActivity : ComponentActivity() {
                 val accessibilityAccessGranted by viewModel.accessibilityAccessGranted.collectAsState()
                 val accessibilityConnected by viewModel.accessibilityConnected.collectAsState()
                 val deviceOwnerStatus by viewModel.deviceOwnerStatus.collectAsState()
+                val setupCheck by viewModel.setupCheck.collectAsState()
                 val banner by viewModel.bannerMessage.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
 
@@ -189,11 +192,14 @@ class MainActivity : ComponentActivity() {
                             4 -> OnboardingScreen(
                                 state = state,
                                 deviceOwnerStatus = deviceOwnerStatus,
+                                setupCheck = setupCheck,
                                 nowEpochSec = nowEpochSec,
                                 accessibilityAccessGranted = accessibilityAccessGranted,
                                 accessibilityConnected = accessibilityConnected,
                                 notificationAccessGranted = notificationAccessGranted,
                                 notificationListenerConnected = notificationListenerConnected,
+                                onRefreshSetupChecks = { viewModel.refreshServicePermissions() },
+                                onActivateTamperGuard = { viewModel.activateTamperGuardIfVerified() },
                                 onSetPrivateDnsFilterMode = { viewModel.setPrivateDnsFilterMode(it) },
                                 onSetProductionLockdownDebugging = { viewModel.setProductionLockdownDebugging(it) },
                                 onSetProductionLockdownFactoryReset = { viewModel.setProductionLockdownFactoryReset(it) },
