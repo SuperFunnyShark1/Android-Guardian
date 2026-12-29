@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.PrivateDnsFilterMode
+import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.DeviceOwnerStatus
 import com.androidguardian.ui.theme.AccentAmber
 import com.androidguardian.ui.theme.AccentEmerald
@@ -102,7 +103,9 @@ fun OnboardingScreen(
                 }
 
                 Text(
-                    text = if (deviceOwnerStatus.isDeviceOwner) {
+                    text = if (deviceOwnerStatus.isDeviceOwner && !deviceOwnerStatus.isAdminActive) {
+                        "Device Owner record exists but admin component is inactive — re-activate via ADB."
+                    } else if (deviceOwnerStatus.isDeviceOwner) {
                         if (isPaused) {
                             "Device Owner active — enforcement temporarily paused."
                         } else {
@@ -123,10 +126,25 @@ fun OnboardingScreen(
                     UserManager.DISALLOW_APPS_CONTROL in deviceOwnerStatus.activeRestrictions
                 )
                 EnforcementRow(
-                    "Private DNS Locked (${deviceOwnerStatus.privateDnsHost ?: state.privateDnsFilterMode.host})",
-                    UserManager.DISALLOW_CONFIG_PRIVATE_DNS in deviceOwnerStatus.activeRestrictions &&
-                        !deviceOwnerStatus.privateDnsHost.isNullOrBlank()
+                    "Private DNS (${deviceOwnerStatus.privateDnsStatusText})",
+                    DeviceOwnerPolicy.isPrivateDnsEnforced(
+                        deviceOwnerStatus.privateDnsMode,
+                        deviceOwnerStatus.privateDnsHost,
+                        state.privateDnsFilterMode.host,
+                        deviceOwnerStatus.activeRestrictions
+                    )
                 )
+                if (deviceOwnerStatus.isDeviceOwner &&
+                    !isPaused &&
+                    deviceOwnerStatus.lastPrivateDnsResultCode != null &&
+                    deviceOwnerStatus.lastPrivateDnsResultCode != 0
+                ) {
+                    Text(
+                        text = "Private DNS result: ${DeviceOwnerPolicy.describePrivateDnsResult(deviceOwnerStatus.lastPrivateDnsResultCode)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AccentAmber
+                    )
+                }
                 EnforcementRow(
                     "Blocked Apps OS-Suspended (${deviceOwnerStatus.suspendedPackagesCount} installed)",
                     deviceOwnerStatus.isDeviceOwner && !isPaused

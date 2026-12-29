@@ -17,6 +17,7 @@ import org.json.JSONObject
 import uniffi.guardian_bridge.BudgetUpdateDto
 import uniffi.guardian_bridge.ytBudgetRecordWatch
 import java.io.File
+import java.util.concurrent.Executors
 
 data class EvalLogEntry(
     val videoId: String,
@@ -61,6 +62,13 @@ class GuardianRepository private constructor(private val appContext: Context) {
     private val historyFile = File(appContext.filesDir, "eval_history.json")
 
     private val deviceOwnerManager = DeviceOwnerManager(appContext)
+    private val policyExecutor = Executors.newSingleThreadExecutor()
+
+    init {
+        deviceOwnerManager.setPrivateDnsRetryCallback {
+            syncDeviceOwnerEnforcementAsync()
+        }
+    }
 
     private val _state = MutableStateFlow(store.load())
     val state: StateFlow<GuardianState> = _state.asStateFlow()
@@ -121,6 +129,16 @@ class GuardianRepository private constructor(private val appContext: Context) {
         return status
     }
 
+    fun syncDeviceOwnerEnforcementAsync(
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        onComplete: ((DeviceOwnerStatus) -> Unit)? = null
+    ) {
+        policyExecutor.execute {
+            val status = syncDeviceOwnerEnforcement(nowEpochSec)
+            onComplete?.invoke(status)
+        }
+    }
+
     fun releaseDeviceOwnerAfterChallenge(): Boolean {
         val packages = synchronized(stateLock) { _state.value.blockedPackages }
         val released = deviceOwnerManager.releaseDeviceOwnerAfterChallenge(packages)
@@ -147,7 +165,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
             updated
         }
         if (policyChanged) {
-            syncDeviceOwnerEnforcement()
+            syncDeviceOwnerEnforcementAsync()
         }
         return next
     }

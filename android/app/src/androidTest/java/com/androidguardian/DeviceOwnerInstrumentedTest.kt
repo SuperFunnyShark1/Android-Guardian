@@ -1,5 +1,6 @@
 package com.androidguardian
 
+import android.app.admin.DevicePolicyManager
 import android.os.UserManager
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -9,6 +10,7 @@ import com.androidguardian.data.GuardianStateStore
 import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.AccessibilitySelfHealer
 import com.androidguardian.service.DeviceOwnerManager
+import com.androidguardian.service.SelfHealResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -60,10 +62,36 @@ class DeviceOwnerInstrumentedTest {
                 "DISALLOW_FACTORY_RESET must stay OFF by default",
                 UserManager.DISALLOW_FACTORY_RESET in enforced.activeRestrictions
             )
+            assertEquals(
+                "Private DNS result code must be PRIVATE_DNS_SET_NO_ERROR",
+                DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR,
+                enforced.lastPrivateDnsResultCode
+            )
+            assertEquals(
+                DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME,
+                enforced.privateDnsMode
+            )
             assertEquals(PrivateDnsFilterMode.ADULT.host, enforced.privateDnsHost)
             assertEquals(2, enforced.chromeBlockedDomainsCount)
 
-            // Verify clean Device Owner exit using clearDeviceOwnerApp() (never removeActiveAdmin())
+            // Verify paused state clears interactive restrictions while keeping uninstall blocked
+            val paused = manager.applyEnforcement(state.copy(pausedUntilEpochSec = nowSec + 900L), nowSec)
+            assertTrue("uninstallBlocked must remain true while paused", paused.uninstallBlocked)
+            assertTrue("activeRestrictions must be empty while paused", paused.activeRestrictions.isEmpty())
+            assertEquals(0, paused.chromeBlockedDomainsCount)
+
+            // Re-apply active state and verify Accessibility self-heal when WRITE_SECURE_SETTINGS is granted
+            val reEnforced = manager.applyEnforcement(state, nowSec)
+            assertTrue(UserManager.DISALLOW_CONFIG_PRIVATE_DNS in reEnforced.activeRestrictions)
+            if (AccessibilitySelfHealer.hasWriteSecureSettingsPermission(context)) {
+                val healResult = AccessibilitySelfHealer.attemptSelfHeal(context, state, nowSec)
+                assertTrue(
+                    "Self-heal should return AlreadyEnabled or Healed, got $healResult",
+                    healResult == SelfHealResult.AlreadyEnabled || healResult == SelfHealResult.Healed
+                )
+            }
+
+            // Final step: verify clean Device Owner exit using clearDeviceOwnerApp() (never removeActiveAdmin())
             val released = manager.releaseDeviceOwnerAfterChallenge(state.blockedPackages)
             assertTrue("releaseDeviceOwnerAfterChallenge must cleanly exit Device Owner", released)
             assertFalse("isDeviceOwner must be false after release", manager.isDeviceOwner())

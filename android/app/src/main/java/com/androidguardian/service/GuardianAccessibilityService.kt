@@ -21,6 +21,7 @@ class GuardianAccessibilityService : AccessibilityService() {
     private var serviceScope: CoroutineScope? = null
     private var lastScopedPackages: Set<String> = emptySet()
     private var lastSettingsBlockToastMs: Long = 0L
+    private var lastSettingsWindowClass: String? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -108,6 +109,9 @@ class GuardianAccessibilityService : AccessibilityService() {
                     return
                 }
                 if (pkg == SETTINGS_PACKAGE) {
+                    event.className?.toString()?.takeIf { it.isNotBlank() }?.let {
+                        lastSettingsWindowClass = it
+                    }
                     if (checkAndBlockSettingsTamper(event)) return
                 } else if (pkg == YOUTUBE_PACKAGE) {
                     extractYouTubeTitleHint(event.source ?: rootInActiveWindow)?.let { title ->
@@ -153,8 +157,13 @@ class GuardianAccessibilityService : AccessibilityService() {
 
     private fun checkAndBlockSettingsTamper(event: AccessibilityEvent): Boolean {
         val texts = collectShallowSettingsTexts(event)
+        val effectiveClass = if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            event.className?.toString()
+        } else {
+            lastSettingsWindowClass ?: event.className?.toString()
+        }
         val reason = AccessibilitySelfHealer.isRestrictedSettingsScreen(
-            className = event.className?.toString(),
+            className = effectiveClass,
             visibleTexts = texts
         ) ?: return false
 
@@ -172,7 +181,7 @@ class GuardianAccessibilityService : AccessibilityService() {
     }
 
     private fun collectShallowSettingsTexts(event: AccessibilityEvent): List<String> {
-        val out = ArrayList<String>(40)
+        val out = ArrayList<String>(120)
         event.text?.forEach { t ->
             val s = t?.toString()?.trim().orEmpty()
             if (s.isNotEmpty()) out.add(s)
@@ -181,7 +190,7 @@ class GuardianAccessibilityService : AccessibilityService() {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < 40 && out.size < 40) {
+        while (queue.isNotEmpty() && visited < 120 && out.size < 120) {
             val node = queue.removeFirst()
             visited++
             val txt = node.text?.toString()?.trim()

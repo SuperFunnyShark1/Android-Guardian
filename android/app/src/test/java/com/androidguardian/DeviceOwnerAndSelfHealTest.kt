@@ -1,5 +1,6 @@
 package com.androidguardian
 
+import android.app.admin.DevicePolicyManager
 import android.os.UserManager
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
@@ -205,6 +206,64 @@ class DeviceOwnerAndSelfHealTest {
             AccessibilitySelfHealer.isRestrictedSettingsScreen(
                 className = "com.android.settings.Settings\$WifiSettingsActivity",
                 visibleTexts = listOf("Internet", "Wi-Fi", "AndroidWifi", "Connected")
+            )
+        )
+        // Homepage RecyclerView content change events should also remain allowed
+        assertNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "androidx.recyclerview.widget.RecyclerView",
+                visibleTexts = listOf("Search settings", "Network & internet", "Accessibility", "Display", "Battery")
+            )
+        )
+    }
+
+    @Test
+    fun formatsPrivateDnsDescriptionsAndEnforcedPredicate() {
+        assertEquals("Not attempted", DeviceOwnerPolicy.describePrivateDnsResult(null))
+        assertEquals("OK (0)", DeviceOwnerPolicy.describePrivateDnsResult(DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR))
+        assertEquals(
+            "Host not serving (1)",
+            DeviceOwnerPolicy.describePrivateDnsResult(DevicePolicyManager.PRIVATE_DNS_SET_ERROR_HOST_NOT_SERVING)
+        )
+        assertEquals(
+            "Failure setting (2)",
+            DeviceOwnerPolicy.describePrivateDnsResult(DevicePolicyManager.PRIVATE_DNS_SET_ERROR_FAILURE_SETTING)
+        )
+        assertEquals("Error (99)", DeviceOwnerPolicy.describePrivateDnsResult(99))
+
+        assertEquals(
+            "Strict Hostname",
+            DeviceOwnerPolicy.describePrivateDnsMode(DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME)
+        )
+        assertEquals(
+            "Opportunistic",
+            DeviceOwnerPolicy.describePrivateDnsMode(DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC)
+        )
+        assertEquals("Off", DeviceOwnerPolicy.describePrivateDnsMode(DevicePolicyManager.PRIVATE_DNS_MODE_OFF))
+        assertEquals("Unknown", DeviceOwnerPolicy.describePrivateDnsMode(DevicePolicyManager.PRIVATE_DNS_MODE_UNKNOWN))
+
+        assertTrue(
+            DeviceOwnerPolicy.isPrivateDnsEnforced(
+                mode = DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME,
+                host = "adult-filter-dns.cleanbrowsing.org",
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                restrictions = setOf(UserManager.DISALLOW_CONFIG_PRIVATE_DNS)
+            )
+        )
+        assertFalse(
+            DeviceOwnerPolicy.isPrivateDnsEnforced(
+                mode = DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC,
+                host = null,
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                restrictions = setOf(UserManager.DISALLOW_CONFIG_PRIVATE_DNS)
+            )
+        )
+        assertFalse(
+            DeviceOwnerPolicy.isPrivateDnsEnforced(
+                mode = DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME,
+                host = "adult-filter-dns.cleanbrowsing.org",
+                expectedHost = "adult-filter-dns.cleanbrowsing.org",
+                restrictions = emptySet()
             )
         )
     }

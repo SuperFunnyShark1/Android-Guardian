@@ -518,12 +518,25 @@ class YouTubeMediaTracker(
             selfHealTickCounter = 0
         }
 
-        if (!isPaused && !repository.accessibilityConnected.value) {
-            AccessibilitySelfHealer.attemptSelfHeal(
-                context = context,
-                state = state,
-                nowEpochSec = nowSec
-            )
+        if (!isPaused) {
+            if (!repository.accessibilityConnected.value) {
+                AccessibilitySelfHealer.attemptSelfHeal(
+                    context = context,
+                    state = state,
+                    nowEpochSec = nowSec
+                )
+            }
+            val ownerStatus = repository.deviceOwnerStatus.value
+            if (ownerStatus.isDeviceOwner &&
+                !DeviceOwnerPolicy.isPrivateDnsEnforced(
+                    ownerStatus.privateDnsMode,
+                    ownerStatus.privateDnsHost,
+                    state.privateDnsFilterMode.host,
+                    ownerStatus.activeRestrictions
+                )
+            ) {
+                repository.syncDeviceOwnerEnforcementAsync(nowSec)
+            }
         }
     }
 

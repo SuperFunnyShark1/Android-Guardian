@@ -58,6 +58,15 @@ object AccessibilitySelfHealer {
         "deactivate & uninstall"
     )
 
+    private val HOMEPAGE_CATEGORY_CUES = listOf(
+        "network & internet",
+        "connected devices",
+        "battery",
+        "display",
+        "sound & vibration",
+        "storage"
+    )
+
     fun isServicePresentInSetting(
         existingRaw: String?,
         packageName: String,
@@ -128,8 +137,10 @@ object AccessibilitySelfHealer {
         }
 
         // Don't block the top-level Settings homepage just because row labels mention "Accessibility"
-        val isHomepage = cls.contains("settingshomepage") || cls.contains("toplevelsettings")
-        if (isHomepage) return null
+        val isHomepageByClass = cls.contains("settingshomepage") || cls.contains("toplevelsettings")
+        val isHomepageByContent = loweredTexts.any { it.contains("search settings") } ||
+            HOMEPAGE_CATEGORY_CUES.count { cue -> loweredTexts.any { it == cue || it.startsWith(cue) } } >= 2
+        if (isHomepageByClass || isHomepageByContent) return null
 
         // 2. Accessibility Settings
         if (cls.contains("accessibilitysettings") || cls.contains("toggleaccessibilityservice")) {
@@ -184,7 +195,14 @@ object AccessibilitySelfHealer {
             return SelfHealResult.SkippedPaused
         }
         val alreadyListed = GuardianRepository.isAccessibilityServiceEnabled(context)
-        if (alreadyListed && !forceWhenDisconnected) {
+        val masterEnabled = runCatching {
+            Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                0
+            ) == 1
+        }.getOrDefault(false)
+        if (alreadyListed && masterEnabled && !forceWhenDisconnected) {
             return SelfHealResult.AlreadyEnabled
         }
 

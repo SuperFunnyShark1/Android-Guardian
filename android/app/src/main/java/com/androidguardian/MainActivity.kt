@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
         val nowSec = viewModel.nowEpochSec()
         AccessibilitySelfHealer.attemptSelfHeal(applicationContext, state, nowSec)
         viewModel.refreshServicePermissions()
-        viewModel.refreshDeviceOwnerStatus()
+        viewModel.syncDeviceOwnerEnforcementAsync()
         if (GuardianRepository.isNotificationListenerEnabled(this)) {
             runCatching {
                 NotificationListenerService.requestRebind(

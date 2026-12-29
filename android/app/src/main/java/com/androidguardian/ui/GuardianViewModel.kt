@@ -131,6 +131,10 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         repository.syncDeviceOwnerEnforcement(nowEpochSec())
     }
 
+    fun syncDeviceOwnerEnforcementAsync() {
+        repository.syncDeviceOwnerEnforcementAsync(nowEpochSec())
+    }
+
     fun setPrivateDnsFilterMode(mode: PrivateDnsFilterMode) {
         repository.mutateState { it.copy(privateDnsFilterMode = mode) }
         _bannerMessage.value = "Private DNS set to ${mode.label} (${mode.host})."
