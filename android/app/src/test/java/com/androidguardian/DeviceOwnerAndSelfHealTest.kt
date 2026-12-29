@@ -1,0 +1,211 @@
+package com.androidguardian
+
+import android.os.UserManager
+import com.androidguardian.data.GuardianState
+import com.androidguardian.data.GuardianStateStore
+import com.androidguardian.data.PrivateDnsFilterMode
+import com.androidguardian.service.AccessibilitySelfHealer
+import com.androidguardian.service.DeviceOwnerPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DeviceOwnerAndSelfHealTest {
+
+    private fun sampleState(
+        pausedUntil: Long? = null,
+        dnsMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
+        lockDebugging: Boolean = false,
+        lockReset: Boolean = false
+    ) = GuardianState(
+        blockedPackages = GuardianStateStore.PERMANENT_BLOCKED_PACKAGES,
+        blockedDomains = listOf("tiktok.com", "https://www.reddit.com/"),
+        youtubeGuardEnabled = true,
+        reelsWatchedInWindow = 0,
+        reelsWindowStartedAtEpochSec = null,
+        pausedUntilEpochSec = pausedUntil,
+        youtubeBudgetJson = "{}",
+        privateDnsFilterMode = dnsMode,
+        productionLockdownDebugging = lockDebugging,
+        productionLockdownFactoryReset = lockReset
+    )
+
+    @Test
+    fun buildsNormalizedDeduplicatedChromeUrlBlocklist() {
+        val list = DeviceOwnerPolicy.buildChromeUrlBlocklist(
+            blockedDomains = listOf("  HTTPS://TikTok.com/ ", "reddit.com", "tiktok.com", ""),
+            blockedUrlPaths = listOf("http://youtube.com/shorts", "bad host with space")
+        )
+        assertEquals(listOf("tiktok.com", "reddit.com", "youtube.com/shorts"), list)
+    }
+
+    @Test
+    fun enforcementPlanActiveVsPausedAndOptInProductionLockdown() {
+        val now = 1_700_000_000L
+
+        // Default active protection: 4 core restrictions ON, debugging & factory reset strictly OFF
+        val activePlan = DeviceOwnerPolicy.computeEnforcementPlan(sampleState(), now)
+        assertTrue(activePlan.uninstallBlocked)
+        assertTrue(activePlan.suspendBlockedPackages)
+        assertEquals("adult-filter-dns.cleanbrowsing.org", activePlan.privateDnsHost)
+        assertEquals(listOf("tiktok.com", "www.reddit.com"), activePlan.chromeUrlBlocklist)
+        assertTrue(
+            activePlan.userRestrictionsToAdd.containsAll(
+                setOf(
+                    UserManager.DISALLOW_APPS_CONTROL,
+                    UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
+                    UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+                    UserManager.DISALLOW_SAFE_BOOT
+                )
+            )
+        )
+        assertFalse(UserManager.DISALLOW_DEBUGGING_FEATURES in activePlan.userRestrictionsToAdd)
+        assertFalse(UserManager.DISALLOW_FACTORY_RESET in activePlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in activePlan.userRestrictionsToClear)
+        assertTrue(UserManager.DISALLOW_FACTORY_RESET in activePlan.userRestrictionsToClear)
+
+        // Opt-in Production Lockdown + Family DNS
+        val lockdownPlan = DeviceOwnerPolicy.computeEnforcementPlan(
+            sampleState(
+                dnsMode = PrivateDnsFilterMode.FAMILY,
+                lockDebugging = true,
+                lockReset = true
+            ),
+            now
+        )
+        assertEquals("family-filter-dns.cleanbrowsing.org", lockdownPlan.privateDnsHost)
+        assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in lockdownPlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_FACTORY_RESET in lockdownPlan.userRestrictionsToAdd)
+
+        // Temporarily paused: interactive restrictions cleared, packages unsuspended, uninstall stays blocked
+        val pausedPlan = DeviceOwnerPolicy.computeEnforcementPlan(
+            sampleState(pausedUntil = now + 900L, lockDebugging = true, lockReset = true),
+            now
+        )
+        assertTrue(pausedPlan.uninstallBlocked)
+        assertFalse(pausedPlan.suspendBlockedPackages)
+        assertNull(pausedPlan.privateDnsHost)
+        assertTrue(pausedPlan.chromeUrlBlocklist.isEmpty())
+        assertTrue(pausedPlan.userRestrictionsToAdd.isEmpty())
+        assertTrue(pausedPlan.userRestrictionsToClear.containsAll(DeviceOwnerPolicy.ALL_MANAGED_RESTRICTIONS))
+    }
+
+    @Test
+    fun devSkipStrictlyRequiresDebugBuildAndCoreFlag() {
+        assertTrue(DeviceOwnerPolicy.isDevSkipAllowed(isDebugBuild = true, coreFlag = true))
+        assertFalse(DeviceOwnerPolicy.isDevSkipAllowed(isDebugBuild = false, coreFlag = true))
+        assertFalse(DeviceOwnerPolicy.isDevSkipAllowed(isDebugBuild = true, coreFlag = false))
+        assertFalse(DeviceOwnerPolicy.isDevSkipAllowed(isDebugBuild = false, coreFlag = false))
+    }
+
+    @Test
+    fun mergesEnabledAccessibilityServicesWithoutClobberingOthers() {
+        val pkg = "com.androidguardian"
+        val cls = AccessibilitySelfHealer.ACCESSIBILITY_SERVICE_CLASS
+
+        // Empty setting -> sets only our service
+        assertEquals(
+            "$pkg/$cls",
+            AccessibilitySelfHealer.mergeEnabledAccessibilityServices(null, pkg, cls)
+        )
+        assertEquals(
+            "$pkg/$cls",
+            AccessibilitySelfHealer.mergeEnabledAccessibilityServices("", pkg, cls)
+        )
+
+        // Preserves existing services and appends ours
+        val other = "com.google.android.marvin.talkback/.TalkBackService"
+        assertEquals(
+            "$other:$pkg/$cls",
+            AccessibilitySelfHealer.mergeEnabledAccessibilityServices(other, pkg, cls)
+        )
+
+        // Idempotent for both full and short component formats
+        assertEquals(
+            "$other:$pkg/$cls",
+            AccessibilitySelfHealer.mergeEnabledAccessibilityServices("$other:$pkg/$cls", pkg, cls)
+        )
+        assertTrue(
+            AccessibilitySelfHealer.isServicePresentInSetting(
+                "$other:$pkg/.service.GuardianAccessibilityService",
+                pkg,
+                cls
+            )
+        )
+        assertEquals(
+            "$other:$pkg/.service.GuardianAccessibilityService",
+            AccessibilitySelfHealer.mergeEnabledAccessibilityServices(
+                "$other:$pkg/.service.GuardianAccessibilityService",
+                pkg,
+                cls
+            )
+        )
+    }
+
+    @Test
+    fun detectsRestrictedSettingsScreensAndAllowsHarmlessScreens() {
+        // 1. App Info for Android Guardian -> blocked
+        assertNotNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "com.android.settings.applications.InstalledAppDetails",
+                visibleTexts = listOf("App info", "Android Guardian", "Force stop", "Uninstall")
+            )
+        )
+        // App Info for another app -> allowed
+        assertNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "com.android.settings.applications.InstalledAppDetails",
+                visibleTexts = listOf("App info", "Calculator", "Force stop", "Storage")
+            )
+        )
+
+        // 2. Accessibility Settings -> blocked
+        assertNotNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "com.android.settings.accessibility.AccessibilitySettings",
+                visibleTexts = listOf("Accessibility", "Android Guardian App & Reels Guard")
+            )
+        )
+
+        // 3. Notification Access -> blocked
+        assertNotNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "com.android.settings.SubSettings",
+                visibleTexts = listOf("Device & app notifications", "Android Guardian YouTube Media Tracker")
+            )
+        )
+
+        // 4. Private DNS -> blocked
+        assertNotNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "androidx.appcompat.app.AlertDialog",
+                visibleTexts = listOf("Private DNS", "Private DNS provider hostname")
+            )
+        )
+
+        // 5. Device Admin -> blocked
+        assertNotNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "com.android.settings.applications.specialaccess.deviceadmin.DeviceAdminAdd",
+                visibleTexts = listOf("Device admin apps", "Android Guardian", "Deactivate this device admin")
+            )
+        )
+
+        // Harmless Settings homepage & Wi-Fi/Display screens -> allowed
+        assertNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "com.android.settings.homepage.SettingsHomepageActivity",
+                visibleTexts = listOf("Settings", "Network & internet", "Accessibility", "Display", "Battery")
+            )
+        )
+        assertNull(
+            AccessibilitySelfHealer.isRestrictedSettingsScreen(
+                className = "com.android.settings.Settings\$WifiSettingsActivity",
+                visibleTexts = listOf("Internet", "Wi-Fi", "AndroidWifi", "Connected")
+            )
+        )
+    }
+}
