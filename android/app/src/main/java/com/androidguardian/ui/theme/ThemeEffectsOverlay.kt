@@ -53,7 +53,8 @@ internal class FxParticle {
 
 @Stable
 class ThemeEffectsController(
-    private val soundEngine: ThemeSoundEngine
+    private val soundEngine: ThemeSoundPlayer,
+    private val clockMs: () -> Long = { SystemClock.uptimeMillis() }
 ) {
     var currentTheme: ResolvedAppTheme = ResolvedAppTheme.DEFAULT
     var fxAllowed: Boolean = true
@@ -72,8 +73,8 @@ class ThemeEffectsController(
     private var lastPriorityBurstMs: Long = 0L
 
     fun onTap(position: Offset) {
-        if (!fxAllowed) return
-        val now = SystemClock.uptimeMillis()
+        if (!fxAllowed || currentTheme == ResolvedAppTheme.DEFAULT) return
+        val now = clockMs()
         if (now - lastPriorityBurstMs < PRIORITY_GUARD_MS) return
 
         spawnBurst(
@@ -96,8 +97,8 @@ class ThemeEffectsController(
         heightPx: Float,
         bottomNavHeightPx: Float
     ) {
-        if (!fxAllowed) return
-        lastPriorityBurstMs = SystemClock.uptimeMillis()
+        if (!fxAllowed || currentTheme == ResolvedAppTheme.DEFAULT) return
+        lastPriorityBurstMs = clockMs()
         val safeCount = tabCount.coerceAtLeast(1)
         val centerX = if (widthPx > 0f) {
             ((tabIndex + 0.5f) / safeCount.toFloat()) * widthPx
@@ -130,8 +131,11 @@ class ThemeEffectsController(
     }
 
     fun onThemeSelect(newTheme: ResolvedAppTheme, origin: Offset) {
-        if (!fxAllowed) return
-        lastPriorityBurstMs = SystemClock.uptimeMillis()
+        if (!fxAllowed || newTheme == ResolvedAppTheme.DEFAULT) {
+            clearAll()
+            return
+        }
+        lastPriorityBurstMs = clockMs()
         tabPulseActive = true
         tabPulseOrigin = origin
         tabPulseAge = 0f

@@ -159,7 +159,7 @@ fun CompactThemeSelectorButton(
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "Tap & tab sound effects",
+                            text = "Tap & tab sound effects (seasonal themes)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

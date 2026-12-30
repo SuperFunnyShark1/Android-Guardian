@@ -8,11 +8,17 @@ import android.os.SystemClock
 import com.androidguardian.R
 import java.util.concurrent.ConcurrentHashMap
 
+interface ThemeSoundPlayer {
+    fun playClick(theme: ResolvedAppTheme)
+    fun playTabSwitch(theme: ResolvedAppTheme)
+    fun playThemeSelect(theme: ResolvedAppTheme)
+}
+
 /**
- * Low-latency SoundPool engine for non-serious theme tap, tab-switch, and theme-picker SFX.
+ * Low-latency SoundPool engine for non-serious seasonal theme tap, tab-switch, and theme-picker SFX.
  * Uses USAGE_ASSISTANCE_SONIFICATION so it never interrupts media playback and respects ringer mode.
  */
-class ThemeSoundEngine(private val appContext: Context) {
+class ThemeSoundEngine(private val appContext: Context) : ThemeSoundPlayer {
     private enum class SfxKey(val resId: Int) {
         XMAS_CLICK(R.raw.sfx_xmas_click),
         XMAS_TAB(R.raw.sfx_xmas_tab),
@@ -42,7 +48,8 @@ class ThemeSoundEngine(private val appContext: Context) {
     private var lastTabMs: Long = 0L
     private var lastThemeMs: Long = 0L
 
-    fun playClick(theme: ResolvedAppTheme) {
+    override fun playClick(theme: ResolvedAppTheme) {
+        if (theme == ResolvedAppTheme.DEFAULT) return
         val now = SystemClock.uptimeMillis()
         synchronized(lock) {
             if (now - lastClickMs < DEBOUNCE_MS) return
@@ -51,12 +58,13 @@ class ThemeSoundEngine(private val appContext: Context) {
         val key = when (theme) {
             ResolvedAppTheme.CHRISTMAS -> SfxKey.XMAS_CLICK
             ResolvedAppTheme.HALLOWEEN -> SfxKey.HALLOW_CLICK
-            ResolvedAppTheme.DEFAULT -> SfxKey.STAR_CLICK
+            ResolvedAppTheme.DEFAULT -> return
         }
         playInternal(key, volume = 0.65f)
     }
 
-    fun playTabSwitch(theme: ResolvedAppTheme) {
+    override fun playTabSwitch(theme: ResolvedAppTheme) {
+        if (theme == ResolvedAppTheme.DEFAULT) return
         val now = SystemClock.uptimeMillis()
         synchronized(lock) {
             if (now - lastTabMs < DEBOUNCE_MS) return
@@ -65,12 +73,13 @@ class ThemeSoundEngine(private val appContext: Context) {
         val key = when (theme) {
             ResolvedAppTheme.CHRISTMAS -> SfxKey.XMAS_TAB
             ResolvedAppTheme.HALLOWEEN -> SfxKey.HALLOW_TAB
-            ResolvedAppTheme.DEFAULT -> SfxKey.STAR_TAB
+            ResolvedAppTheme.DEFAULT -> return
         }
         playInternal(key, volume = 0.78f)
     }
 
-    fun playThemeSelect(theme: ResolvedAppTheme) {
+    override fun playThemeSelect(theme: ResolvedAppTheme) {
+        if (theme == ResolvedAppTheme.DEFAULT) return
         val now = SystemClock.uptimeMillis()
         synchronized(lock) {
             if (now - lastThemeMs < DEBOUNCE_MS) return
@@ -79,7 +88,7 @@ class ThemeSoundEngine(private val appContext: Context) {
         val key = when (theme) {
             ResolvedAppTheme.CHRISTMAS -> SfxKey.XMAS_THEME
             ResolvedAppTheme.HALLOWEEN -> SfxKey.HALLOW_THEME
-            ResolvedAppTheme.DEFAULT -> SfxKey.STAR_THEME
+            ResolvedAppTheme.DEFAULT -> return
         }
         playInternal(key, volume = 0.85f)
     }

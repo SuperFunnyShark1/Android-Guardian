@@ -13,8 +13,7 @@
     "com.instagram.android:id/clips_caption_container"
   ],
   "author_view_ids": [
-    "com.instagram.android:id/clips_author_username",
-    "com.instagram.android:id/row_feed_photo_profile_name"
+    "com.instagram.android:id/clips_author_username"
   ],
   "scroll_debounce_ms": 300
 }

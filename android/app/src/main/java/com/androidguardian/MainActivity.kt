@@ -64,6 +64,7 @@ import com.androidguardian.ui.theme.ThemeEffectsController
 import com.androidguardian.ui.theme.ThemeEffectsOverlay
 import com.androidguardian.ui.theme.ThemeSoundEngine
 import com.androidguardian.ui.theme.isThemeFxAllowedForTab
+import com.androidguardian.ui.theme.isTouchFxAllowed
 import com.androidguardian.ui.theme.resolveEffectiveTheme
 import com.androidguardian.ui.theme.resolveScreenThemeMode
 import kotlinx.coroutines.delay
@@ -135,7 +136,8 @@ class MainActivity : ComponentActivity() {
 
             val currentMonth = currentMonthState.intValue
             val resolvedAppTheme = resolveEffectiveTheme(state.themePreference, currentMonth)
-            val fxAllowed = isThemeFxAllowedForTab(selectedTab)
+            val bgFxAllowed = isThemeFxAllowedForTab(selectedTab)
+            val touchFxAllowed = isTouchFxAllowed(selectedTab, resolvedAppTheme)
             val themeMode = resolveScreenThemeMode(
                 selectedTab = selectedTab,
                 hasActiveChallenge = challenge != null,
@@ -146,11 +148,11 @@ class MainActivity : ComponentActivity() {
                 ThemeEffectsController(getOrCreateSoundEngine())
             }
             effectsController.currentTheme = resolvedAppTheme
-            effectsController.fxAllowed = fxAllowed
+            effectsController.fxAllowed = touchFxAllowed
             effectsController.soundEnabled = state.themeEffectsSoundEnabled
 
-            LaunchedEffect(fxAllowed) {
-                if (!fxAllowed) {
+            LaunchedEffect(touchFxAllowed) {
+                if (!touchFxAllowed) {
                     effectsController.clearAll()
                 }
             }
@@ -176,8 +178,10 @@ class MainActivity : ComponentActivity() {
 
             val handleThemePreferenceSelect: (AppThemePreference) -> Unit = { pref ->
                 viewModel.setThemePreference(pref)
-                if (isThemeFxAllowedForTab(selectedTab)) {
-                    val nextResolved = resolveEffectiveTheme(pref, currentMonth)
+                val nextResolved = resolveEffectiveTheme(pref, currentMonth)
+                val nextTouchFx = isTouchFxAllowed(selectedTab, nextResolved)
+                effectsController.fxAllowed = nextTouchFx
+                if (nextTouchFx) {
                     effectsController.onThemeSelect(
                         newTheme = nextResolved,
                         origin = Offset(
@@ -185,13 +189,15 @@ class MainActivity : ComponentActivity() {
                             y = (rootHeightPx * 0.08f).coerceAtLeast(80f)
                         )
                     )
+                } else {
+                    effectsController.clearAll()
                 }
             }
 
             val handleToggleThemeSound: (Boolean) -> Unit = { enabled ->
                 viewModel.setThemeEffectsSoundEnabled(enabled)
                 effectsController.soundEnabled = enabled
-                if (enabled && isThemeFxAllowedForTab(selectedTab)) {
+                if (enabled && isTouchFxAllowed(selectedTab, resolvedAppTheme)) {
                     effectsController.onTap(
                         Offset(
                             x = (rootWidthPx * 0.85f).coerceAtLeast(100f),
@@ -211,7 +217,7 @@ class MainActivity : ComponentActivity() {
                     indicatorColor = semantics.navIndicator
                 )
 
-                val rootTapModifier = if (fxAllowed) {
+                val rootTapModifier = if (touchFxAllowed) {
                     Modifier.pointerInput(effectsController) {
                         awaitEachGesture {
                             val down = awaitFirstDown(
@@ -252,12 +258,12 @@ class MainActivity : ComponentActivity() {
                             }
                             .then(rootTapModifier)
                     ) {
-                        if (fxAllowed) {
+                        if (bgFxAllowed) {
                             AnimatedThemeBackground(theme = resolvedAppTheme)
                         }
 
                         Scaffold(
-                            containerColor = if (fxAllowed) Color.Transparent else MaterialTheme.colorScheme.background,
+                            containerColor = if (bgFxAllowed) Color.Transparent else MaterialTheme.colorScheme.background,
                             snackbarHost = { SnackbarHost(snackbarHostState) },
                             bottomBar = {
                                 NavigationBar(
@@ -271,7 +277,7 @@ class MainActivity : ComponentActivity() {
                                             selected = selectedTab == idx,
                                             onClick = {
                                                 if (idx != selectedTab) {
-                                                    if (isThemeFxAllowedForTab(idx)) {
+                                                    if (isTouchFxAllowed(idx, resolvedAppTheme)) {
                                                         effectsController.onTabSwitch(
                                                             tabIndex = idx,
                                                             tabCount = tabs.size,
@@ -305,7 +311,7 @@ class MainActivity : ComponentActivity() {
                                 GuardianTabContent(
                                     selectedTab = selectedTab,
                                     onSelectTab = { nextTab ->
-                                        if (!isThemeFxAllowedForTab(nextTab)) {
+                                        if (!isTouchFxAllowed(nextTab, resolvedAppTheme)) {
                                             effectsController.clearAll()
                                         }
                                         selectedTab = nextTab
@@ -320,7 +326,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        if (fxAllowed) {
+                        if (touchFxAllowed) {
                             ThemeEffectsOverlay(controller = effectsController)
                         }
                     }

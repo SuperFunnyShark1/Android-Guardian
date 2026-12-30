@@ -98,6 +98,9 @@ fun resolveEffectiveTheme(preference: AppThemePreference, monthValue: Int): Reso
 fun isThemeFxAllowedForTab(selectedTab: Int): Boolean =
     selectedTab != 1 && selectedTab != 3
 
+fun isTouchFxAllowed(selectedTab: Int, resolvedAppTheme: ResolvedAppTheme): Boolean =
+    isThemeFxAllowedForTab(selectedTab) && resolvedAppTheme != ResolvedAppTheme.DEFAULT
+
 fun resolveScreenThemeMode(
     selectedTab: Int,
     hasActiveChallenge: Boolean,

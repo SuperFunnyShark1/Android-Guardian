@@ -221,7 +221,7 @@ fun BlocklistScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Instagram Blocking", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Close Instagram automatically if you search for blocked words (including derivatives) or enter blocked profiles.",
+                    "Return to the Instagram Home screen automatically if you search blocked words (including derivatives) or open blocked profiles.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -414,7 +414,7 @@ private fun InstagramBlockingConfigSection(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("How It Works", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Whenever Instagram opens a blocked search or profile, Android Guardian closes it automatically. " +
+                    "Whenever Instagram opens a blocked search or profile, Android Guardian returns to the Instagram Home screen automatically. " +
                         "Blocked search words also catch case variations, dotted/spaced spellings, and repeated letters without over-blocking unrelated words. " +
                         "Removing any word or profile requires a 5-quote challenge.",
                     style = MaterialTheme.typography.labelMedium,
@@ -488,7 +488,7 @@ private fun InstagramBlockingConfigSection(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Blocked Profiles", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Add Instagram usernames (or paste profile URLs). Closes Instagram when searching or opening the profile or close handle variants.",
+                    "Add Instagram usernames (or paste profile URLs). Returns to the Instagram Home screen when searching or opening the profile or close handle variants.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

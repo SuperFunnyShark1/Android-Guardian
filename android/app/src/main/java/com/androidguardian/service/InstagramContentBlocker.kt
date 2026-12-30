@@ -1,5 +1,6 @@
 package com.androidguardian.service
 
+import java.net.URLDecoder
 import java.text.Normalizer
 import java.util.Locale
 
@@ -31,9 +32,17 @@ object InstagramContentBlocker {
     private val WHITESPACE_SLASH_REGEX = Regex("[\\s/]+")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
-    private const val HIDDEN_ACCOUNT_KEYWORD = "pxp"
+    private val HIDDEN_DEFAULT_PROFILES = listOf("dominvque")
+    private val HIDDEN_DEFAULT_KEYWORDS = listOf("pxp", "dominv", "dominvque")
     private val HIDDEN_PXP_IN_TOKEN_REGEX = Regex("p+x+p+")
     private val HIDDEN_PXP_SEPARATED_REGEX = Regex("(?<![a-z])p+(?:[^a-z0-9]{1,5})x+(?:[^a-z0-9]{1,5})p+(?![a-z])")
+    private val HIDDEN_DOMINV_IN_TOKEN_REGEX = Regex("d+o+m+i+n+v+")
+    private val INSTAGRAM_HOST_REGEX = Regex("^(?:https?://)?(?:[a-z0-9-]+\\.)*instagram\\.com(?::\\d+)?/", RegexOption.IGNORE_CASE)
+    private val INSTAGRAM_RESERVED_ROUTES = setOf(
+        "p", "reel", "reels", "stories", "explore", "direct", "accounts",
+        "about", "legal", "developer", "tv", "tags", "locations", "share",
+        "oauth", "challenge"
+    )
 
     private val INFLECTION_SUFFIXES = listOf("ers", "ing", "es", "ed", "er", "s")
     private val HANDLE_AFFIXES = listOf(
@@ -149,6 +158,14 @@ object InstagramContentBlocker {
                 }
             }
         }
+        if (matchesHiddenProfileRule(queryText)) {
+            return InstagramBlockMatch(
+                kind = InstagramMatchKind.SEARCH_PROFILE,
+                matchedRule = "",
+                observedText = "",
+                isHidden = true
+            )
+        }
         if (matchesHiddenAccountRule(queryText)) {
             return InstagramBlockMatch(
                 kind = InstagramMatchKind.SEARCH_KEYWORD,
@@ -203,7 +220,7 @@ object InstagramContentBlocker {
                 }
             }
         }
-        if (candidateHandles.any { matchesHiddenAccountRule(it) }) {
+        if (candidateHandles.any { matchesHiddenProfileRule(it) || matchesHiddenAccountRule(it) }) {
             return InstagramBlockMatch(
                 kind = InstagramMatchKind.PROFILE_SCREEN,
                 matchedRule = "",
@@ -222,14 +239,73 @@ object InstagramContentBlocker {
         return null
     }
 
+    fun evaluateBrowserInstagramUrl(
+        urlText: String,
+        blockedProfiles: List<String>,
+        blockedKeywords: List<String>
+    ): InstagramBlockMatch? {
+        val trimmed = urlText.trim()
+        if (trimmed.isEmpty()) return null
+        val match = INSTAGRAM_HOST_REGEX.find(trimmed) ?: return null
+        val pathAndQuery = trimmed.substring(match.range.last + 1)
+        val pathOnly = pathAndQuery.substringBefore('?').substringBefore('#')
+        val segments = pathOnly.split('/')
+            .mapNotNull { seg ->
+                val raw = seg.trim()
+                if (raw.isEmpty()) null
+                else runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+            }
+        if (segments.isEmpty()) return null
+
+        val seg1 = segments[0].lowercase(Locale.ROOT)
+        if (seg1 == "explore" && segments.size >= 3 && segments[1].equals("tags", ignoreCase = true)) {
+            return evaluateSearchInput(segments[2], blockedKeywords, blockedProfiles)
+        }
+        if (seg1 in INSTAGRAM_RESERVED_ROUTES) return null
+
+        return evaluateProfileScreen(
+            candidateHandles = listOf(segments[0]),
+            blockedProfiles = blockedProfiles,
+            profileTexts = emptyList(),
+            blockedKeywords = blockedKeywords
+        )
+    }
+
+    internal fun matchesHiddenProfileRule(rawText: String): Boolean {
+        if (rawText.isBlank()) return false
+        val candidates = LinkedHashSet<String>()
+        candidates.add(rawText)
+        for (part in WHITESPACE_REGEX.split(rawText.trim())) {
+            if (part.isNotBlank()) candidates.add(part)
+        }
+        for (hiddenProfile in HIDDEN_DEFAULT_PROFILES) {
+            val normProfile = normalizeProfileHandle(hiddenProfile) ?: continue
+            if (candidates.any { cand -> matchesNormalizedProfile(cand, normProfile) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     internal fun matchesHiddenAccountRule(rawText: String): Boolean {
         if (rawText.isBlank()) return false
-        if (matchesNormalizedKeyword(rawText, HIDDEN_ACCOUNT_KEYWORD)) return true
+        for (kw in HIDDEN_DEFAULT_KEYWORDS) {
+            if (matchesNormalizedKeyword(rawText, kw)) return true
+        }
         val base = normalizeBase(rawText)
         if (HIDDEN_PXP_SEPARATED_REGEX.containsMatchIn(base)) return true
         val tokens = NON_ALNUM_REGEX.split(base)
         for (token in tokens) {
-            if (token.isNotEmpty() && HIDDEN_PXP_IN_TOKEN_REGEX.containsMatchIn(token)) {
+            if (token.isNotEmpty() &&
+                (HIDDEN_PXP_IN_TOKEN_REGEX.containsMatchIn(token) ||
+                    HIDDEN_DOMINV_IN_TOKEN_REGEX.containsMatchIn(foldLeet(token)))
+            ) {
+                return true
+            }
+        }
+        for (chunk in WHITESPACE_SLASH_REGEX.split(base.trim())) {
+            val joined = NON_ALNUM_REGEX.replace(chunk, "")
+            if (joined.isNotEmpty() && HIDDEN_DOMINV_IN_TOKEN_REGEX.containsMatchIn(foldLeet(joined))) {
                 return true
             }
         }
@@ -280,7 +356,7 @@ object InstagramContentBlocker {
                     val runLen = end - i
                     if (runLen >= 2) {
                         for (start in i until end - 1) {
-                            val maxW = (end - start).coerceAtMost(8)
+                            val maxW = (end - start).coerceAtMost(12)
                             for (len in 2..maxW) {
                                 candidates.add(alphaTokens.subList(start, start + len).joinToString(""))
                             }
@@ -458,60 +534,131 @@ object InstagramContentBlocker {
     }
 }
 
-object RecentsTaskHelper {
-    data class SwipeLine(
-        val startX: Float,
-        val startY: Float,
-        val endX: Float,
-        val endY: Float
-    )
+enum class InstagramNavAction {
+    DONE,
+    CLEAR_SEARCH,
+    CLICK_BACK,
+    CLICK_HOME_TAB,
+    GLOBAL_BACK,
+    LAUNCH_MAINFEED_INTENT,
+    FALLBACK_ANDROID_HOME
+}
 
-    fun isTargetAppRecentsLabel(label: String?, targetAppName: String = "Instagram"): Boolean {
-        val norm = label?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val target = targetAppName.trim().lowercase(Locale.ROOT)
-        if (norm.isEmpty() || target.isEmpty()) return false
-        if (norm.contains("guardian") || norm.contains("settings")) return false
-        if (norm == target ||
-            norm.startsWith("$target,") ||
-            norm.startsWith("$target:") ||
-            norm.startsWith("$target -") ||
-            norm.startsWith("$target ") ||
-            norm == "dismiss $target" ||
-            norm == "close $target" ||
-            norm == "cerrar $target"
-        ) {
-            return true
-        }
-        val standaloneWordRegex = Regex("(?<![a-z0-9])${Regex.escape(target)}(?![a-z0-9])")
-        return standaloneWordRegex.containsMatchIn(norm)
-    }
+data class InstagramScreenSnapshot(
+    val inInstagram: Boolean,
+    val hasBlockedContent: Boolean,
+    val hasVisibleSearchInput: Boolean,
+    val hasBlockedSearchText: Boolean,
+    val inProfileScreen: Boolean,
+    val inReelsViewer: Boolean,
+    val hasHomeTab: Boolean,
+    val isHomeTabSelected: Boolean,
+    val hasBackButton: Boolean,
+    val imeVisible: Boolean
+)
 
-    fun isPerTaskDismissActionLabel(label: String?): Boolean {
+/**
+ * Pure JVM-testable helper for navigating Instagram back to its Home feed screen
+ * without exiting or killing the Instagram app unless navigation is completely stuck.
+ */
+object InstagramHomeNavHelper {
+    fun isHomeTabLabel(label: String?): Boolean {
         val norm = label?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (norm.isEmpty()) return false
-        if (norm.contains("all") || norm.contains("todo") || norm.contains("todas")) return false
-        return norm.contains("dismiss") ||
-            norm.contains("close") ||
-            norm.contains("remove") ||
-            norm.contains("cerrar") ||
-            norm.contains("descartar") ||
-            norm.contains("quitar")
+        return norm == "home" ||
+            norm == "inicio" ||
+            norm == "home tab" ||
+            norm == "feed" ||
+            norm == "página de inicio" ||
+            norm == "pagina de inicio" ||
+            norm.startsWith("home,") ||
+            norm.startsWith("inicio,")
     }
 
-    fun computeUpwardDismissSwipe(
-        cardLeft: Int,
-        cardTop: Int,
-        cardRight: Int,
-        cardBottom: Int,
-        screenWidth: Int,
-        screenHeight: Int
-    ): SwipeLine {
-        val cx = ((cardLeft + cardRight) / 2f).coerceIn(screenWidth * 0.12f, screenWidth * 0.88f)
-        val cardH = (cardBottom - cardTop).coerceAtLeast(100)
-        val startY = (cardTop + cardH * 0.62f).coerceIn(screenHeight * 0.25f, screenHeight * 0.82f)
-        val endY = (screenHeight * 0.05f)
-            .coerceAtLeast(30f)
-            .coerceAtMost((startY - 250f).coerceAtLeast(30f))
-        return SwipeLine(cx, startY, cx, endY)
+    fun isReelsTabLabel(label: String?): Boolean {
+        val norm = label?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (norm.isEmpty()) return false
+        return norm == "reels" ||
+            norm == "reels tab" ||
+            norm.startsWith("reels,")
+    }
+
+    fun isBackButtonLabel(label: String?): Boolean {
+        val norm = label?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (norm.isEmpty()) return false
+        return norm == "back" ||
+            norm == "navigate up" ||
+            norm == "atrás" ||
+            norm == "atras" ||
+            norm == "volver" ||
+            norm == "go back" ||
+            norm == "close search"
+    }
+
+    fun isClearSearchLabel(label: String?): Boolean {
+        val norm = label?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (norm.isEmpty()) return false
+        return norm == "clear" ||
+            norm == "clear search" ||
+            norm == "clear query" ||
+            norm == "clear text" ||
+            norm == "borrar" ||
+            norm == "limpiar" ||
+            norm == "eliminar"
+    }
+
+    fun decideNextHomeNavAction(
+        snapshot: InstagramScreenSnapshot,
+        attempt: Int,
+        popReels: Boolean
+    ): InstagramNavAction {
+        if (!snapshot.inInstagram) {
+            return if (attempt <= 2) {
+                InstagramNavAction.LAUNCH_MAINFEED_INTENT
+            } else {
+                InstagramNavAction.DONE
+            }
+        }
+
+        if (!snapshot.hasBlockedContent &&
+            !snapshot.hasBlockedSearchText &&
+            !snapshot.hasVisibleSearchInput &&
+            !snapshot.inProfileScreen &&
+            (!popReels || !snapshot.inReelsViewer) &&
+            snapshot.isHomeTabSelected
+        ) {
+            return InstagramNavAction.DONE
+        }
+
+        if (snapshot.hasBlockedSearchText && attempt == 0 && !snapshot.hasBackButton && !snapshot.hasHomeTab) {
+            return InstagramNavAction.CLEAR_SEARCH
+        }
+
+        if (attempt == 0 && (snapshot.inProfileScreen || snapshot.hasVisibleSearchInput)) {
+            return when {
+                snapshot.hasBackButton -> InstagramNavAction.CLICK_BACK
+                snapshot.hasHomeTab && !snapshot.isHomeTabSelected -> InstagramNavAction.CLICK_HOME_TAB
+                else -> InstagramNavAction.GLOBAL_BACK
+            }
+        }
+
+        if (snapshot.hasHomeTab) {
+            return if (!snapshot.isHomeTabSelected) {
+                InstagramNavAction.CLICK_HOME_TAB
+            } else if (snapshot.hasBackButton && attempt <= 1) {
+                InstagramNavAction.CLICK_BACK
+            } else if (attempt <= 2) {
+                InstagramNavAction.CLICK_HOME_TAB
+            } else {
+                InstagramNavAction.LAUNCH_MAINFEED_INTENT
+            }
+        }
+
+        return when {
+            attempt < 3 -> if (snapshot.hasBackButton) InstagramNavAction.CLICK_BACK else InstagramNavAction.GLOBAL_BACK
+            attempt < 5 -> InstagramNavAction.LAUNCH_MAINFEED_INTENT
+            snapshot.hasBlockedContent || (popReels && snapshot.inReelsViewer) -> InstagramNavAction.FALLBACK_ANDROID_HOME
+            else -> InstagramNavAction.DONE
+        }
     }
 }

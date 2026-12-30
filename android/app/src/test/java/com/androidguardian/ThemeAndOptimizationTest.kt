@@ -1,5 +1,6 @@
 package com.androidguardian
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
@@ -8,12 +9,15 @@ import com.androidguardian.ui.theme.GuardianThemeMode
 import com.androidguardian.ui.theme.HallowText
 import com.androidguardian.ui.theme.ResolvedAppTheme
 import com.androidguardian.ui.theme.TextPrimary
+import com.androidguardian.ui.theme.ThemeEffectsController
+import com.androidguardian.ui.theme.ThemeSoundPlayer
 import com.androidguardian.ui.theme.XmasBg
 import com.androidguardian.ui.theme.XmasGold
 import com.androidguardian.ui.theme.XmasHollyRed
 import com.androidguardian.ui.theme.XmasText
 import com.androidguardian.ui.theme.colorSchemeForMode
 import com.androidguardian.ui.theme.isThemeFxAllowedForTab
+import com.androidguardian.ui.theme.isTouchFxAllowed
 import com.androidguardian.ui.theme.resolveEffectiveTheme
 import com.androidguardian.ui.theme.resolveScreenThemeMode
 import com.androidguardian.ui.theme.semanticColorsForMode
@@ -155,5 +159,75 @@ class ThemeAndOptimizationTest {
         assertNull(qotdTypo.headlineSmall.shadow)
         assertNull(qotdTypo.bodyMedium.shadow)
         assertNull(qotdTypo.labelLarge.shadow)
+    }
+
+    @Test
+    fun defaultThemeDisablesTouchFxAndSoundsWhileSeasonalThemesKeepThem() {
+        for (tab in 0..5) {
+            assertFalse(
+                "Tab $tab must disable touch FX/sounds under DEFAULT theme",
+                isTouchFxAllowed(tab, ResolvedAppTheme.DEFAULT)
+            )
+        }
+        assertTrue(isThemeFxAllowedForTab(0))
+        assertTrue(isThemeFxAllowedForTab(2))
+        assertTrue(isThemeFxAllowedForTab(4))
+        assertTrue(isThemeFxAllowedForTab(5))
+
+        for (seasonal in listOf(ResolvedAppTheme.CHRISTMAS, ResolvedAppTheme.HALLOWEEN)) {
+            assertTrue(isTouchFxAllowed(0, seasonal))
+            assertFalse(isTouchFxAllowed(1, seasonal))
+            assertTrue(isTouchFxAllowed(2, seasonal))
+            assertFalse(isTouchFxAllowed(3, seasonal))
+            assertTrue(isTouchFxAllowed(4, seasonal))
+            assertTrue(isTouchFxAllowed(5, seasonal))
+        }
+
+        class FakeSoundPlayer : ThemeSoundPlayer {
+            var clicks = 0
+            var tabs = 0
+            var selects = 0
+            override fun playClick(theme: ResolvedAppTheme) { clicks++ }
+            override fun playTabSwitch(theme: ResolvedAppTheme) { tabs++ }
+            override fun playThemeSelect(theme: ResolvedAppTheme) { selects++ }
+        }
+
+        var fakeClockMs = 1_000L
+        val fakeSound = FakeSoundPlayer()
+        val controller = ThemeEffectsController(fakeSound) { fakeClockMs }
+        controller.fxAllowed = true
+        controller.soundEnabled = true
+        controller.currentTheme = ResolvedAppTheme.DEFAULT
+
+        controller.onTap(Offset(120f, 300f))
+        fakeClockMs += 500L
+        controller.onTabSwitch(2, 6, 1080f, 2400f, 180f)
+        fakeClockMs += 500L
+        controller.onThemeSelect(ResolvedAppTheme.DEFAULT, Offset(800f, 150f))
+
+        assertFalse(controller.hasActiveFx)
+        assertEquals(0, fakeSound.clicks)
+        assertEquals(0, fakeSound.tabs)
+        assertEquals(0, fakeSound.selects)
+
+        for (seasonal in listOf(ResolvedAppTheme.CHRISTMAS, ResolvedAppTheme.HALLOWEEN)) {
+            controller.clearAll()
+            controller.currentTheme = seasonal
+            fakeClockMs += 500L
+            controller.onTap(Offset(150f, 400f))
+            assertTrue(controller.hasActiveFx)
+
+            fakeClockMs += 500L
+            controller.onTabSwitch(0, 6, 1080f, 2400f, 180f)
+            assertTrue(controller.hasActiveFx)
+
+            fakeClockMs += 500L
+            controller.onThemeSelect(seasonal, Offset(800f, 150f))
+            assertTrue(controller.hasActiveFx)
+        }
+
+        assertEquals(2, fakeSound.clicks)
+        assertEquals(2, fakeSound.tabs)
+        assertEquals(2, fakeSound.selects)
     }
 }
