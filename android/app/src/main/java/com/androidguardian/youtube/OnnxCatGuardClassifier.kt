@@ -8,15 +8,21 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
+import android.util.JsonReader
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.exp
 import kotlin.math.min
 
@@ -32,9 +38,12 @@ data class OnnxInferenceResult(
 /**
  * Lazy ONNX Runtime Mobile classifier for CatGuard (`text_encoder.onnx` + `thumbnail_cnn.onnx`).
  *
- * - Runs exclusively on Dispatchers.Default with 1–2 intra-op threads and 1 inter-op thread.
+ * - Runs exclusively on Dispatchers.Default with 1–2 intra-op threads, 1 inter-op thread,
+ *   no CPU arena pre-allocation, and spinning disabled to keep idle PSS & CPU near zero.
+ * - Loads `thumbnail_cnn.onnx` only when a thumbnail Bitmap is provided.
+ * - Parses `tokenizer.json` via streaming `JsonReader` to avoid full DOM heap spikes.
  * - Copies assets to cacheDir/models/ once so ORT can mmap from file path without duplicating heap.
- * - Unloads native sessions cleanly on idle / ComponentCallbacks2.onTrimMemory.
+ * - Unloads native sessions automatically after 90s idle or on `unload()` without UAF races.
  * - Fail-safe ALLOW on any model load, IR/opset, or inference error.
  */
 class OnnxCatGuardClassifier(
@@ -44,6 +53,12 @@ class OnnxCatGuardClassifier(
     private val tokenizerAsset: String = DEFAULT_TOKENIZER_ASSET
 ) {
     private val mutex = Mutex()
+    private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val pendingUnload = AtomicBoolean(false)
+
+    @Volatile
+    private var idleUnloadJob: Job? = null
+
     private var env: OrtEnvironment? = null
     private var textSession: OrtSession? = null
     private var visSession: OrtSession? = null
@@ -60,96 +75,135 @@ class OnnxCatGuardClassifier(
         thumbnail: Bitmap? = null,
         decisionThreshold: Float = DEFAULT_DECISION_THRESHOLD
     ): OnnxInferenceResult = withContext(Dispatchers.Default) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
         mutex.withLock {
-            runCatching {
-                ensureLoadedLocked()
+            try {
+                runCatching {
+                    val textReady = ensureTextLoadedLocked()
+                    val visReady = if (thumbnail != null) ensureVisLoadedLocked() else false
 
-                val textLogit = textSession?.let { session ->
-                    val tokens = tokenize(buildInputText(title, description), MAX_SEQ_LEN)
-                    runTextInference(session, tokens)
-                }
-
-                val visLogit = if (thumbnail != null) {
-                    visSession?.let { session ->
-                        runThumbnailInference(session, thumbnail)
+                    val textLogit = if (textReady) {
+                        textSession?.let { session ->
+                            val tokens = tokenize(buildInputText(title, description), MAX_SEQ_LEN)
+                            runTextInference(session, tokens)
+                        }
+                    } else {
+                        null
                     }
-                } else {
-                    null
-                }
 
-                if (textLogit == null && visLogit == null) {
-                    val msg = lastLoadError ?: "No ONNX sessions available"
-                    return@runCatching OnnxInferenceResult(
+                    val visLogit = if (thumbnail != null && visReady) {
+                        visSession?.let { session ->
+                            runThumbnailInference(session, thumbnail)
+                        }
+                    } else {
+                        null
+                    }
+
+                    if (textLogit == null && visLogit == null) {
+                        val msg = lastLoadError ?: "No ONNX sessions available"
+                        return@runCatching OnnxInferenceResult(
+                            block = false,
+                            probability = 0f,
+                            textLogit = null,
+                            visualLogit = null,
+                            reason = "OnnxFailSafeAllow: $msg",
+                            failSafeTriggered = true
+                        )
+                    }
+
+                    val fusedLogit = when {
+                        textLogit != null && visLogit != null ->
+                            W_VIS * visLogit + W_TEXT * textLogit + B_BOTH
+                        textLogit != null ->
+                            W_TEXT_ONLY * textLogit + B_TEXT_ONLY
+                        else ->
+                            W_VIS_ONLY * (visLogit ?: 0f) + B_VIS_ONLY
+                    }
+                    val prob = sigmoid(fusedLogit)
+                    if (!prob.isFinite()) {
+                        throw IllegalStateException("Non-finite probability from ONNX logit=$fusedLogit")
+                    }
+                    val block = prob >= decisionThreshold
+                    val modality = when {
+                        textLogit != null && visLogit != null -> "text+vis"
+                        textLogit != null -> "text_only"
+                        else -> "vis_only"
+                    }
+                    OnnxInferenceResult(
+                        block = block,
+                        probability = prob,
+                        textLogit = textLogit,
+                        visualLogit = visLogit,
+                        reason = "OnnxModel($modality, p=${"%.3f".format(prob)})",
+                        failSafeTriggered = false
+                    )
+                }.getOrElse { error ->
+                    Log.w(TAG, "ONNX inference failed; fail-safe ALLOW triggered", error)
+                    OnnxInferenceResult(
                         block = false,
                         probability = 0f,
                         textLogit = null,
                         visualLogit = null,
-                        reason = "OnnxFailSafeAllow: $msg",
+                        reason = "OnnxFailSafeAllow: ${error.javaClass.simpleName}: ${error.message}",
                         failSafeTriggered = true
                     )
                 }
-
-                val fusedLogit = when {
-                    textLogit != null && visLogit != null ->
-                        W_VIS * visLogit + W_TEXT * textLogit + B_BOTH
-                    textLogit != null ->
-                        W_TEXT_ONLY * textLogit + B_TEXT_ONLY
-                    else ->
-                        W_VIS_ONLY * (visLogit ?: 0f) + B_VIS_ONLY
+            } finally {
+                if (pendingUnload.getAndSet(false)) {
+                    unloadLocked()
+                } else if (textSession != null || visSession != null) {
+                    scheduleIdleUnloadLocked()
                 }
-                val prob = sigmoid(fusedLogit)
-                if (!prob.isFinite()) {
-                    throw IllegalStateException("Non-finite probability from ONNX logit=$fusedLogit")
-                }
-                val block = prob >= decisionThreshold
-                val modality = when {
-                    textLogit != null && visLogit != null -> "text+vis"
-                    textLogit != null -> "text_only"
-                    else -> "vis_only"
-                }
-                OnnxInferenceResult(
-                    block = block,
-                    probability = prob,
-                    textLogit = textLogit,
-                    visualLogit = visLogit,
-                    reason = "OnnxModel($modality, p=${"%.3f".format(prob)})",
-                    failSafeTriggered = false
-                )
-            }.getOrElse { error ->
-                Log.w(TAG, "ONNX inference failed; fail-safe ALLOW triggered", error)
-                OnnxInferenceResult(
-                    block = false,
-                    probability = 0f,
-                    textLogit = null,
-                    visualLogit = null,
-                    reason = "OnnxFailSafeAllow: ${error.javaClass.simpleName}: ${error.message}",
-                    failSafeTriggered = true
-                )
             }
         }
     }
 
-    private fun ensureLoadedLocked() {
-        if (textSession != null || visSession != null) return
-        val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
-        val opts = OrtSession.SessionOptions().apply {
+    private fun createSessionOptions(): OrtSession.SessionOptions =
+        OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(2)
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            setCPUArenaAllocator(false)
+            setMemoryPatternOptimization(true)
+            runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
+            runCatching { addConfigEntry("session.inter_op.allow_spinning", "0") }
+            runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
         }
-        try {
+
+    private fun ensureTextLoadedLocked(): Boolean {
+        if (textSession != null) return true
+        val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
+        val opts = createSessionOptions()
+        return try {
             if (vocab == null) {
                 loadTokenizerVocab()
             }
             val textFile = ensureAssetCopiedToCache(textModelAsset)
             textSession = ortEnv.createSession(textFile.absolutePath, opts)
-            val visFile = ensureAssetCopiedToCache(visModelAsset)
-            visSession = ortEnv.createSession(visFile.absolutePath, opts)
             lastLoadError = null
+            true
         } catch (t: Throwable) {
             lastLoadError = "${t.javaClass.simpleName}: ${t.message}"
-            Log.w(TAG, "Failed to load ONNX model(s): $lastLoadError", t)
-            throw t
+            Log.w(TAG, "Failed to load text ONNX model: $lastLoadError", t)
+            false
+        } finally {
+            runCatching { opts.close() }
+        }
+    }
+
+    private fun ensureVisLoadedLocked(): Boolean {
+        if (visSession != null) return true
+        val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
+        val opts = createSessionOptions()
+        return try {
+            val visFile = ensureAssetCopiedToCache(visModelAsset)
+            visSession = ortEnv.createSession(visFile.absolutePath, opts)
+            true
+        } catch (t: Throwable) {
+            lastLoadError = lastLoadError ?: "${t.javaClass.simpleName}: ${t.message}"
+            Log.w(TAG, "Failed to load visual ONNX model: ${t.message}", t)
+            false
         } finally {
             runCatching { opts.close() }
         }
@@ -176,14 +230,34 @@ class OnnxCatGuardClassifier(
     }
 
     private fun loadTokenizerVocab() {
-        val raw = context.assets.open(tokenizerAsset).bufferedReader().use { it.readText() }
-        val root = JSONObject(raw)
-        val vocabJson = root.getJSONObject("model").getJSONObject("vocab")
-        val map = HashMap<String, Int>(vocabJson.length())
-        val keys = vocabJson.keys()
-        while (keys.hasNext()) {
-            val token = keys.next()
-            map[token] = vocabJson.getInt(token)
+        val map = HashMap<String, Int>(32_768)
+        JsonReader(
+            java.io.BufferedReader(
+                java.io.InputStreamReader(context.assets.open(tokenizerAsset), Charsets.UTF_8),
+                16 * 1024
+            )
+        ).use { reader ->
+            reader.beginObject()
+            while (reader.hasNext()) {
+                if (reader.nextName() == "model") {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "vocab") {
+                            reader.beginObject()
+                            while (reader.hasNext()) {
+                                map[reader.nextName()] = reader.nextInt()
+                            }
+                            reader.endObject()
+                            break
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    break
+                } else {
+                    reader.skipValue()
+                }
+            }
         }
         vocab = map
         clsId = map["[CLS]"] ?: 101
@@ -242,7 +316,7 @@ class OnnxCatGuardClassifier(
         val cleanTitle = title.trim()
         val firstTwoSentences = description
             .trim()
-            .split(Regex("(?<=[.!?])\\s+"))
+            .split(SENTENCE_SPLIT_REGEX)
             .take(2)
             .joinToString(" ")
             .trim()
@@ -261,8 +335,8 @@ class OnnxCatGuardClassifier(
         ids.add(clsId)
 
         val words = text.lowercase()
-            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
-            .split(Regex("\\s+"))
+            .replace(NON_ALNUM_REGEX, " ")
+            .split(WHITESPACE_REGEX)
             .filter { it.isNotBlank() }
 
         for (word in words) {
@@ -304,18 +378,20 @@ class OnnxCatGuardClassifier(
 
     private fun preprocessLetterboxNchw(src: Bitmap, size: Int): FloatArray {
         val canvasBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(canvasBitmap)
-        canvas.drawColor(Color.rgb(128, 128, 128))
-        val scale = min(size.toFloat() / src.width.coerceAtLeast(1), size.toFloat() / src.height.coerceAtLeast(1))
-        val dstW = src.width * scale
-        val dstH = src.height * scale
-        val left = (size - dstW) / 2f
-        val top = (size - dstH) / 2f
-        canvas.drawBitmap(src, null, RectF(left, top, left + dstW, top + dstH), null)
-
         val pixels = IntArray(size * size)
-        canvasBitmap.getPixels(pixels, 0, size, 0, 0, size, size)
-        canvasBitmap.recycle()
+        try {
+            val canvas = Canvas(canvasBitmap)
+            canvas.drawColor(Color.rgb(128, 128, 128))
+            val scale = min(size.toFloat() / src.width.coerceAtLeast(1), size.toFloat() / src.height.coerceAtLeast(1))
+            val dstW = src.width * scale
+            val dstH = src.height * scale
+            val left = (size - dstW) / 2f
+            val top = (size - dstH) / 2f
+            canvas.drawBitmap(src, null, RectF(left, top, left + dstW, top + dstH), null)
+            canvasBitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+        } finally {
+            canvasBitmap.recycle()
+        }
 
         val planeSize = size * size
         val out = FloatArray(3 * planeSize)
@@ -333,13 +409,42 @@ class OnnxCatGuardClassifier(
 
     private fun sigmoid(x: Float): Float = (1.0 / (1.0 + exp(-x.toDouble()))).toFloat()
 
-    /** Releases native ORT sessions and buffers on idle or ComponentCallbacks2.onTrimMemory. */
-    fun unload() {
+    private fun scheduleIdleUnloadLocked() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = idleScope.launch {
+            delay(IDLE_UNLOAD_MS)
+            mutex.withLock {
+                if (textSession != null || visSession != null || vocab != null) {
+                    Log.i(TAG, "Idle timeout (${IDLE_UNLOAD_MS / 1000}s) — unloading ONNX sessions")
+                    unloadLocked()
+                }
+            }
+        }
+    }
+
+    private fun unloadLocked() {
         runCatching { textSession?.close() }
         runCatching { visSession?.close() }
         textSession = null
         visSession = null
         vocab = null
+        lastLoadError = null
+    }
+
+    /** Safely requests release of native ORT sessions and buffers without blocking the caller or racing inference. */
+    fun unload() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        if (mutex.tryLock()) {
+            try {
+                pendingUnload.set(false)
+                unloadLocked()
+            } finally {
+                mutex.unlock()
+            }
+        } else {
+            pendingUnload.set(true)
+        }
     }
 
     companion object {
@@ -350,6 +455,11 @@ class OnnxCatGuardClassifier(
         const val DEFAULT_DECISION_THRESHOLD = 0.60f
         private const val MAX_SEQ_LEN = 128
         private const val IMAGE_SIZE = 224
+        private const val IDLE_UNLOAD_MS = 90_000L
+
+        private val SENTENCE_SPLIT_REGEX = Regex("(?<=[.!?])\\s+")
+        private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         // Late-logit fusion weights from assets/bundle.json
         private const val W_VIS = 0.34480607f

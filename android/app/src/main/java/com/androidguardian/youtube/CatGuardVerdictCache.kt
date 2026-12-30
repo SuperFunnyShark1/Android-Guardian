@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import uniffi.guardian_bridge.CatGuardVerdictDto
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Persistent 7-day SQLite cache for CatGuard video verdicts (matches bundle.json cache_ttl_secs = 604800).
@@ -13,6 +14,8 @@ class CatGuardVerdictCache(
     context: Context,
     private val ttlSeconds: Long = DEFAULT_TTL_SECONDS
 ) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    private val writesSincePrune = AtomicInteger(0)
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -29,6 +32,14 @@ class CatGuardVerdictCache(
             )
             """.trimIndent()
         )
+        db.execSQL("CREATE INDEX IF NOT EXISTS $INDEX_CACHED_AT ON $TABLE_VERDICTS(cached_at_sec)")
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        runCatching {
+            db.execSQL("CREATE INDEX IF NOT EXISTS $INDEX_CACHED_AT ON $TABLE_VERDICTS(cached_at_sec)")
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -84,7 +95,9 @@ class CatGuardVerdictCache(
                 put("cached_at_sec", nowSec)
             }
             db.insertWithOnConflict(TABLE_VERDICTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
-            db.delete(TABLE_VERDICTS, "cached_at_sec < ?", arrayOf((nowSec - ttlSeconds).toString()))
+            if (writesSincePrune.incrementAndGet() % PRUNE_EVERY_N_WRITES == 0) {
+                db.delete(TABLE_VERDICTS, "cached_at_sec < ?", arrayOf((nowSec - ttlSeconds).toString()))
+            }
         }
     }
 
@@ -98,6 +111,8 @@ class CatGuardVerdictCache(
         const val DB_NAME = "catguard_verdicts.db"
         const val DB_VERSION = 1
         const val TABLE_VERDICTS = "verdicts"
+        const val INDEX_CACHED_AT = "idx_verdicts_cached_at"
+        const val PRUNE_EVERY_N_WRITES = 25
         const val DEFAULT_TTL_SECONDS = 604_800L // 7 days
     }
 }

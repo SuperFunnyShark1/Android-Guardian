@@ -1,5 +1,7 @@
 package com.androidguardian.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,11 +11,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -23,20 +23,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
-import com.androidguardian.ui.theme.AccentAmber
+import com.androidguardian.ui.theme.GuardianIcons
+import com.androidguardian.ui.theme.LocalGuardianColors
+import com.androidguardian.ui.theme.OutlinedGuardianText
+import com.androidguardian.ui.theme.guardianCardColors
 import uniffi.guardian_bridge.isHiddenDefaultUrlPathStr
 
-private val PERMANENT_APP_LABELS = mapOf(
+private val KNOWN_APP_LABELS = mapOf(
     "com.zhiliaoapp.musically" to "TikTok (Global)",
     "com.ss.android.ugc.trill" to "TikTok (Asia)",
     "com.twitter.android" to "X / Twitter",
-    "com.reddit.frontpage" to "Reddit"
+    "com.reddit.frontpage" to "Reddit",
+    "com.ninegag.android.app" to "9GAG",
+    "com.patreon.android" to "Patreon",
+    "com.tumblr" to "Tumblr",
+    "xyz.blueskyweb.app" to "Bluesky",
+    "jp.pxv.android" to "Pixiv",
+    "com.deviantart.android.damobile" to "DeviantArt",
+    "com.imgur.mobile" to "Imgur",
+    "mobi.ifunny" to "iFunny",
+    "com.vkontakte.android" to "VK",
+    "com.fetlife" to "FetLife",
+    "org.telegram.messenger" to "Telegram"
 )
 
 @Composable
@@ -47,11 +62,37 @@ fun BlocklistScreen(
     onAddDomain: (String) -> Unit,
     onRequestRemoveDomain: (String) -> Unit = {},
     onAddUrlPath: (String) -> Unit = {},
-    onRequestRemoveUrlPath: (String) -> Unit = {}
+    onRequestRemoveUrlPath: (String) -> Unit = {},
+    onAddInstagramKeyword: (String) -> Unit = {},
+    onRequestRemoveInstagramKeyword: (String) -> Unit = {},
+    onAddInstagramProfile: (String) -> Unit = {},
+    onRequestRemoveInstagramProfile: (String) -> Unit = {}
 ) {
     var domainInput by remember { mutableStateOf("") }
     var urlPathInput by remember { mutableStateOf("") }
     var packageInput by remember { mutableStateOf("") }
+    var showBlockedApps by rememberSaveable { mutableStateOf(false) }
+    var showInstagramConfig by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = showInstagramConfig) {
+        showInstagramConfig = false
+    }
+
+    if (showInstagramConfig) {
+        InstagramBlockingConfigSection(
+            state = state,
+            onBack = { showInstagramConfig = false },
+            onAddKeyword = onAddInstagramKeyword,
+            onRequestRemoveKeyword = onRequestRemoveInstagramKeyword,
+            onAddProfile = onAddInstagramProfile,
+            onRequestRemoveProfile = onRequestRemoveInstagramProfile
+        )
+        return
+    }
+
+    val semantics = LocalGuardianColors.current
+    val accentColor = semantics.accent
+    val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
 
     Column(
         modifier = Modifier
@@ -60,58 +101,93 @@ fun BlocklistScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Blocked Apps, Domains & URL Paths", style = MaterialTheme.typography.headlineSmall)
+        OutlinedGuardianText(
+            text = "Blocked Apps, Domains & URL Paths",
+            style = MaterialTheme.typography.headlineSmall
+        )
 
-        // Apps Card
+        // Apps Card (blocked list hidden by default until user clicks toggle)
+        val allPackages = GuardianStateStore.enforcePermanentPackages(state.blockedPackages)
+        val customCount = (allPackages.size - GuardianStateStore.PERMANENT_BLOCKED_PACKAGES.size).coerceAtLeast(0)
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Blocked Apps", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Core apps are permanently locked. Custom apps require a 5-quote challenge to remove.",
+                    "${GuardianStateStore.PERMANENT_BLOCKED_PACKAGES.size} permanent + $customCount custom apps blocked. " +
+                        "Core apps are permanently locked; custom apps (including default Telegram) require a 5-quote challenge to remove.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                val allPackages = GuardianStateStore.enforcePermanentPackages(state.blockedPackages)
-                allPackages.forEach { pkg ->
-                    val isPermanentCore = pkg in GuardianStateStore.PERMANENT_BLOCKED_PACKAGES
-                    val label = PERMANENT_APP_LABELS[pkg] ?: pkg
+                OutlinedButton(
+                    onClick = { showBlockedApps = !showBlockedApps },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(label, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                pkg,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isPermanentCore) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Locked",
-                                    tint = AccentAmber,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                        Text(
+                            if (showBlockedApps) {
+                                "Hide Blocked Apps"
+                            } else {
+                                "Show Blocked Apps (${allPackages.size})"
+                            }
+                        )
+                        Icon(
+                            imageVector = if (showBlockedApps) GuardianIcons.ExpandLess else GuardianIcons.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (showBlockedApps) {
+                    allPackages.forEach { pkg ->
+                        val isPermanentCore = pkg in GuardianStateStore.PERMANENT_BLOCKED_PACKAGES
+                        val label = KNOWN_APP_LABELS[pkg] ?: pkg
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(label, style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    text = "Permanent",
+                                    pkg,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = AccentAmber
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        } else {
-                            OutlinedButton(onClick = { onRequestRemovePackage(pkg) }) {
-                                Text("Remove (5 Quotes)")
+                            if (isPermanentCore) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = GuardianIcons.Lock,
+                                        contentDescription = "Locked",
+                                        tint = accentColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Permanent",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = accentColor
+                                    )
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onRequestRemovePackage(pkg) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor)
+                                ) {
+                                    Text("Remove (5 Quotes)")
+                                }
                             }
                         }
                     }
@@ -136,9 +212,37 @@ fun BlocklistScreen(
             }
         }
 
+        // Instagram Blocking Launcher Card (opens dedicated sub-section inside Blocklist)
+        Card(
+            colors = guardianCardColors(),
+            border = cardBorder,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Instagram Blocking", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Close Instagram automatically if you search for blocked words (including derivatives) or enter blocked profiles.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "${state.instagramBlockedKeywords.size} blocked words • ${state.instagramBlockedProfiles.size} blocked profiles",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = accentColor
+                )
+                Button(
+                    onClick = { showInstagramConfig = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Configure Instagram Blocking")
+                }
+            }
+        }
+
         // Blocked Domains Card
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,7 +284,10 @@ fun BlocklistScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(domain, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            OutlinedButton(onClick = { onRequestRemoveDomain(domain) }) {
+                            OutlinedButton(
+                                onClick = { onRequestRemoveDomain(domain) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor)
+                            ) {
                                 Text("Remove (5 Quotes)")
                             }
                         }
@@ -194,7 +301,8 @@ fun BlocklistScreen(
             runCatching { isHiddenDefaultUrlPathStr(path) }.getOrDefault(false)
         }
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -236,7 +344,194 @@ fun BlocklistScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(urlPath, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            OutlinedButton(onClick = { onRequestRemoveUrlPath(urlPath) }) {
+                            OutlinedButton(
+                                onClick = { onRequestRemoveUrlPath(urlPath) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor)
+                            ) {
+                                Text("Remove (5 Quotes)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstagramBlockingConfigSection(
+    state: GuardianState,
+    onBack: () -> Unit,
+    onAddKeyword: (String) -> Unit,
+    onRequestRemoveKeyword: (String) -> Unit,
+    onAddProfile: (String) -> Unit,
+    onRequestRemoveProfile: (String) -> Unit
+) {
+    val semantics = LocalGuardianColors.current
+    val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
+    var keywordInput by remember { mutableStateOf("") }
+    var profileInput by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onBack,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = GuardianIcons.ArrowBack,
+                        contentDescription = "Back to Blocklist",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("Back")
+                }
+            }
+            OutlinedGuardianText(
+                text = "Instagram Blocking",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        }
+
+        Card(
+            colors = guardianCardColors(),
+            border = cardBorder,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("How It Works", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Whenever Instagram opens a blocked search or profile, Android Guardian closes it automatically. " +
+                        "Blocked search words also catch case variations, dotted/spaced spellings, and repeated letters without over-blocking unrelated words. " +
+                        "Removing any word or profile requires a 5-quote challenge.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Blocked Search Words Card
+        Card(
+            colors = guardianCardColors(),
+            border = cardBorder,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Blocked Search Words", style = MaterialTheme.typography.titleMedium)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = keywordInput,
+                        onValueChange = { keywordInput = it },
+                        label = { Text("Word or phrase") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onAddKeyword(keywordInput)
+                            keywordInput = ""
+                        },
+                        enabled = keywordInput.isNotBlank()
+                    ) {
+                        Text("Add")
+                    }
+                }
+                if (state.instagramBlockedKeywords.isEmpty()) {
+                    Text(
+                        "No Instagram search words blocked yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    state.instagramBlockedKeywords.forEach { word ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = word,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            OutlinedButton(
+                                onClick = { onRequestRemoveKeyword(word) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+                            ) {
+                                Text("Remove (5 Quotes)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Blocked Profiles Card
+        Card(
+            colors = guardianCardColors(),
+            border = cardBorder,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Blocked Profiles", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Add Instagram usernames (or paste profile URLs). Closes Instagram when searching or opening the profile or close handle variants.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = profileInput,
+                        onValueChange = { profileInput = it },
+                        label = { Text("Username or @handle") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onAddProfile(profileInput)
+                            profileInput = ""
+                        },
+                        enabled = profileInput.isNotBlank()
+                    ) {
+                        Text("Add")
+                    }
+                }
+                if (state.instagramBlockedProfiles.isEmpty()) {
+                    Text(
+                        "No Instagram profiles blocked yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    state.instagramBlockedProfiles.forEach { profile ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "@$profile",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            OutlinedButton(
+                                onClick = { onRequestRemoveProfile(profile) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+                            ) {
                                 Text("Remove (5 Quotes)")
                             }
                         }

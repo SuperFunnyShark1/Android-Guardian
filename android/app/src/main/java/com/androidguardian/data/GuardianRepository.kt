@@ -72,18 +72,10 @@ class GuardianRepository private constructor(private val appContext: Context) {
     private val historyFile = File(appContext.filesDir, "eval_history.json")
 
     private val deviceOwnerManager = DeviceOwnerManager(appContext)
-    private val policyExecutor = Executors.newSingleThreadExecutor()
-    private val netClockGuard = NetClockGuard()
-
-    init {
-        netClockGuard.seedFromSystem(
-            wallClockSec = System.currentTimeMillis() / 1000L,
-            elapsedRealtimeMs = SystemClock.elapsedRealtime()
-        )
-        deviceOwnerManager.setPrivateDnsRetryCallback {
-            syncDeviceOwnerEnforcementAsync()
-        }
+    private val policyExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "GuardianPolicyWorker").apply { isDaemon = true }
     }
+    private val netClockGuard = NetClockGuard()
 
     private val _state = MutableStateFlow(store.load())
     val state: StateFlow<GuardianState> = _state.asStateFlow()
@@ -91,12 +83,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
     private val _deviceOwnerStatus = MutableStateFlow(deviceOwnerManager.readStatus(_state.value))
     val deviceOwnerStatus: StateFlow<DeviceOwnerStatus> = _deviceOwnerStatus.asStateFlow()
 
-    private val _youtubeBypassScan = MutableStateFlow(
-        YouTubeAntiBypassDetector.scanDevice(
-            appContext,
-            _state.value.allowedBypassPackages.toSet()
-        )
-    )
+    private val _youtubeBypassScan = MutableStateFlow(YouTubeBypassScanResult())
     val youtubeBypassScan: StateFlow<YouTubeBypassScanResult> = _youtubeBypassScan.asStateFlow()
 
     private val _vpnActive = MutableStateFlow(false)
@@ -119,6 +106,19 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
+
+    init {
+        netClockGuard.seedFromSystem(
+            wallClockSec = System.currentTimeMillis() / 1000L,
+            elapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+        deviceOwnerManager.setPrivateDnsRetryCallback {
+            syncDeviceOwnerEnforcementAsync()
+        }
+        policyExecutor.execute {
+            refreshYoutubeBypassScan()
+        }
+    }
 
     @Volatile
     private var browserHint: BrowserYoutubeHint? = null
@@ -162,11 +162,24 @@ class GuardianRepository private constructor(private val appContext: Context) {
         }
     }
 
+    fun runBackground(task: () -> Unit) {
+        policyExecutor.execute(task)
+    }
+
     fun refreshYoutubeBypassScan(): YouTubeBypassScanResult {
         val allowed = synchronized(stateLock) { _state.value.allowedBypassPackages.toSet() }
         val scan = YouTubeAntiBypassDetector.scanDevice(appContext, allowed)
         _youtubeBypassScan.value = scan
         return scan
+    }
+
+    fun refreshYoutubeBypassScanAsync(syncDeviceOwnerAfter: Boolean = false) {
+        policyExecutor.execute {
+            refreshYoutubeBypassScan()
+            if (syncDeviceOwnerAfter) {
+                syncDeviceOwnerEnforcement()
+            }
+        }
     }
 
     fun isPackageBlocked(pkg: String, nowSec: Long): Boolean {
@@ -261,7 +274,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
     fun mutateState(transform: (GuardianState) -> GuardianState): GuardianState {
         var policyChanged = false
         val next = synchronized(stateLock) {
-            val current = store.load()
+            val current = _state.value
             val updated = transform(current).let {
                 it.copy(blockedPackages = GuardianStateStore.enforcePermanentPackages(it.blockedPackages))
             }
@@ -301,7 +314,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
     fun recordYoutubeWatchSecs(deltaSecs: Long, nowSec: Long): BudgetUpdateDto? {
         if (deltaSecs <= 0L) return null
         synchronized(stateLock) {
-            val current = store.load()
+            val current = _state.value
             var budgetJson = current.youtubeBudgetJson
             var remaining = deltaSecs
             var lastUpdate: BudgetUpdateDto? = null
@@ -334,7 +347,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     fun recordEval(entry: EvalLogEntry) {
         synchronized(historyLock) {
-            val updated = (listOf(entry) + _evalHistory.value).take(MAX_EVAL_HISTORY)
+            val updated = mergeEvalHistory(_evalHistory.value, entry, MAX_EVAL_HISTORY)
             _evalHistory.value = updated
             saveEvalHistory(updated)
         }
@@ -369,7 +382,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
         if (!historyFile.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(historyFile.readText())
-            List(arr.length()) { idx ->
+            val raw = List(arr.length()) { idx ->
                 val obj = arr.getJSONObject(idx)
                 EvalLogEntry(
                     videoId = obj.optString("video_id", ""),
@@ -382,6 +395,11 @@ class GuardianRepository private constructor(private val appContext: Context) {
                     source = obj.optString("source", "YouTube")
                 )
             }
+            val deduped = deduplicateEvalHistory(raw, MAX_EVAL_HISTORY)
+            if (deduped.size < raw.size) {
+                saveEvalHistory(deduped)
+            }
+            deduped
         }.getOrDefault(emptyList())
     }
 
@@ -414,6 +432,79 @@ class GuardianRepository private constructor(private val appContext: Context) {
     companion object {
         private const val MAX_EVAL_HISTORY = 50
         private const val MAX_RUST_WATCH_CHUNK_SECS = 60L
+        private const val EVAL_DEDUP_WINDOW_SECS = 120L
+
+        internal fun normalizeEvalTitle(title: String?): String =
+            title?.trim()?.replace(Regex("\\s+"), " ")?.lowercase().orEmpty()
+
+        private fun isRealYoutubeVideoId(id: String): Boolean =
+            id.length == 11 && id.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+
+        private fun isSameEvalEntry(a: EvalLogEntry, b: EvalLogEntry): Boolean {
+            val dt = kotlin.math.abs(a.timestampEpochSec - b.timestampEpochSec)
+            if (a.source.equals("Manual", ignoreCase = true) || b.source.equals("Manual", ignoreCase = true)) {
+                return a.source.equals(b.source, ignoreCase = true) &&
+                    dt <= 2L &&
+                    a.videoId.equals(b.videoId, ignoreCase = true) &&
+                    normalizeEvalTitle(a.title) == normalizeEvalTitle(b.title)
+            }
+            if (dt > EVAL_DEDUP_WINDOW_SECS) return false
+            if (a.videoId.isNotBlank() && a.videoId.equals(b.videoId, ignoreCase = true)) return true
+            val titleA = normalizeEvalTitle(a.title)
+            val titleB = normalizeEvalTitle(b.title)
+            return titleA.isNotEmpty() && titleA == titleB
+        }
+
+        private fun evalDetailRank(entry: EvalLogEntry): Int {
+            var rank = 0
+            if (entry.reason.contains("text+vis", ignoreCase = true)) rank += 4
+            if (isRealYoutubeVideoId(entry.videoId)) rank += 2
+            if (entry.channelName.isNotBlank()) rank += 1
+            return rank
+        }
+
+        private fun preferEvalEntry(first: EvalLogEntry, second: EvalLogEntry): EvalLogEntry {
+            val primary = if (evalDetailRank(second) >= evalDetailRank(first)) second else first
+            val fallback = if (primary === second) first else second
+            return primary.copy(
+                videoId = if (isRealYoutubeVideoId(primary.videoId)) {
+                    primary.videoId
+                } else {
+                    fallback.videoId.ifBlank { primary.videoId }
+                },
+                title = if (primary.title.length >= fallback.title.length) primary.title else fallback.title,
+                channelName = primary.channelName.ifBlank { fallback.channelName },
+                timestampEpochSec = maxOf(first.timestampEpochSec, second.timestampEpochSec)
+            )
+        }
+
+        fun mergeEvalHistory(
+            existing: List<EvalLogEntry>,
+            incoming: EvalLogEntry,
+            maxEntries: Int = MAX_EVAL_HISTORY
+        ): List<EvalLogEntry> {
+            var merged = incoming
+            val kept = ArrayList<EvalLogEntry>(existing.size)
+            for (entry in existing) {
+                if (isSameEvalEntry(entry, merged)) {
+                    merged = preferEvalEntry(entry, merged)
+                } else {
+                    kept.add(entry)
+                }
+            }
+            return (listOf(merged) + kept).take(maxEntries)
+        }
+
+        fun deduplicateEvalHistory(
+            entries: List<EvalLogEntry>,
+            maxEntries: Int = MAX_EVAL_HISTORY
+        ): List<EvalLogEntry> {
+            var acc = emptyList<EvalLogEntry>()
+            for (entry in entries.asReversed()) {
+                acc = mergeEvalHistory(acc, entry, maxEntries)
+            }
+            return acc
+        }
 
         @Volatile
         private var instance: GuardianRepository? = null

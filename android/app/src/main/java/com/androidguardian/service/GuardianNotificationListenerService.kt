@@ -49,6 +49,14 @@ internal object YouTubeIdentityParser {
         RegexOption.IGNORE_CASE
     )
 
+    fun normalizeTitleForDedup(title: String?): String =
+        title?.trim()?.replace(Regex("\\s+"), " ")?.lowercase().orEmpty()
+
+    fun isGenericDedupTitle(normTitle: String, videoId: String?): Boolean =
+        normTitle.isEmpty() ||
+            normTitle == "youtube video" ||
+            (videoId != null && normTitle == videoId.lowercase())
+
     fun extractVideoId(raw: String?): String? {
         val s = raw?.trim().orEmpty()
         if (s.isEmpty()) return null
@@ -92,7 +100,7 @@ internal object YouTubeIdentityParser {
         val effectiveTitle = cleanTitle.ifBlank { recentBrowserHint?.title.orEmpty() }
         if (videoId == null && effectiveTitle.isBlank()) return null
 
-        val videoKey = videoId ?: buildTitleKey(effectiveTitle, cleanArtist)
+        val videoKey = videoId ?: buildTitleKey(effectiveTitle)
         return YouTubeMediaIdentity(
             videoKey = videoKey,
             videoId = videoId,
@@ -101,8 +109,8 @@ internal object YouTubeIdentityParser {
         )
     }
 
-    private fun buildTitleKey(title: String, artist: String): String {
-        val input = "${title.trim().lowercase()}|${artist.trim().lowercase()}"
+    private fun buildTitleKey(title: String): String {
+        val input = normalizeTitleForDedup(title)
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         val hex = digest.take(6).joinToString("") { "%02x".format(it) }
         return "yt_$hex"
@@ -148,13 +156,25 @@ class YouTubeMediaTracker(
     private var listenerComponent: ComponentName? = null
     private var running = false
     private var lastTickElapsedMs: Long = 0L
-    private var lastLoggedVideoKey: String? = null
+    private var lastSelfHealElapsedMs: Long = 0L
     private var lastLimitToastMs: Long = 0L
-    private var selfHealTickCounter: Int = 0
     private var wasPausedOnLastTick: Boolean? = null
 
-    private val verdictsByKey = ConcurrentHashMap<String, CatGuardVerdictDto>()
-    private val inFlightKeys = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var isTrackingActiveSession: Boolean = false
+
+    @Volatile
+    private var lastLoggedVideoKey: String? = null
+
+    @Volatile
+    private var lastLoggedTitleNorm: String? = null
+
+    private val dedupLock = Any()
+    private val verdictsByKey = HashMap<String, CatGuardVerdictDto>()
+    private val verdictsByNormalizedTitle = HashMap<String, CatGuardVerdictDto>()
+    private val inFlightKeys = HashSet<String>()
+    private val inFlightTitles = HashSet<String>()
+    private val pendingDebounceRunnables = HashMap<String, Runnable>()
     private val pendingUnclassifiedSecs = ConcurrentHashMap<String, Long>()
     private val registeredCallbacks = LinkedHashMap<MediaController, MediaController.Callback>()
 
@@ -162,8 +182,12 @@ class YouTubeMediaTracker(
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
             handler.post {
                 if (!running) return@post
+                if (!isTrackingActiveSession) {
+                    lastTickElapsedMs = SystemClock.elapsedRealtime()
+                }
                 syncControllerCallbacks(controllers.orEmpty())
                 evaluateSnapshot(controllers.orEmpty(), deltaSecs = 0L)
+                rescheduleTick(nextTickDelayMs())
             }
         }
 
@@ -178,8 +202,8 @@ class YouTubeMediaTracker(
             val controllers = queryActiveSessions()
             syncControllerCallbacks(controllers)
             evaluateSnapshot(controllers, deltaSecs = deltaSecs)
-            runSelfHealAndPauseExpiryCheck()
-            handler.postDelayed(this, TICK_INTERVAL_MS)
+            runSelfHealAndPauseExpiryCheck(nowElapsed)
+            rescheduleTick(nextTickDelayMs())
         }
     }
 
@@ -187,7 +211,9 @@ class YouTubeMediaTracker(
         if (running) return
         running = true
         listenerComponent = component
-        lastTickElapsedMs = SystemClock.elapsedRealtime()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        lastTickElapsedMs = nowElapsed
+        lastSelfHealElapsedMs = nowElapsed
         mediaSessionManager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
 
         runCatching {
@@ -196,19 +222,38 @@ class YouTubeMediaTracker(
         val initial = queryActiveSessions()
         syncControllerCallbacks(initial)
         evaluateSnapshot(initial, deltaSecs = 0L)
-        runSelfHealAndPauseExpiryCheck(forceCheck = true)
-        handler.postDelayed(tickRunnable, TICK_INTERVAL_MS)
+        runSelfHealAndPauseExpiryCheck(nowElapsed, forceCheck = true)
+        rescheduleTick(nextTickDelayMs())
     }
 
     fun stop() {
         running = false
+        isTrackingActiveSession = false
         handler.removeCallbacks(tickRunnable)
+        synchronized(dedupLock) {
+            pendingDebounceRunnables.values.forEach { handler.removeCallbacks(it) }
+            pendingDebounceRunnables.clear()
+            inFlightKeys.clear()
+            inFlightTitles.clear()
+        }
         runCatching {
             mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
         }
         clearControllerCallbacks()
         repository.setActivePlayback(null)
         scope.cancel()
+    }
+
+    private fun rescheduleTick(delayMs: Long) {
+        handler.removeCallbacks(tickRunnable)
+        if (running) {
+            handler.postDelayed(tickRunnable, delayMs)
+        }
+    }
+
+    private fun nextTickDelayMs(): Long {
+        val paused = repository.state.value.isPaused(repository.effectiveNowEpochSec())
+        return if (isTrackingActiveSession || paused) ACTIVE_TICK_INTERVAL_MS else IDLE_TICK_INTERVAL_MS
     }
 
     private fun queryActiveSessions(): List<MediaController> {
@@ -233,11 +278,17 @@ class YouTubeMediaTracker(
                         handler.post {
                             if (!running) return@post
                             val nowElapsed = SystemClock.elapsedRealtime()
-                            val deltaSecs = ((nowElapsed - lastTickElapsedMs) / 1000L).coerceIn(0L, 10L)
+                            val deltaSecs = if (isTrackingActiveSession) {
+                                ((nowElapsed - lastTickElapsedMs) / 1000L).coerceIn(0L, 10L)
+                            } else {
+                                lastTickElapsedMs = nowElapsed
+                                0L
+                            }
                             if (deltaSecs > 0L) {
                                 lastTickElapsedMs += deltaSecs * 1000L
                             }
                             evaluateSnapshot(queryActiveSessions(), deltaSecs = deltaSecs)
+                            rescheduleTick(nextTickDelayMs())
                         }
                     }
 
@@ -245,6 +296,7 @@ class YouTubeMediaTracker(
                         handler.post {
                             if (!running) return@post
                             evaluateSnapshot(queryActiveSessions(), deltaSecs = 0L)
+                            rescheduleTick(nextTickDelayMs())
                         }
                     }
 
@@ -252,6 +304,7 @@ class YouTubeMediaTracker(
                         handler.post {
                             if (!running) return@post
                             evaluateSnapshot(queryActiveSessions(), deltaSecs = 0L)
+                            rescheduleTick(nextTickDelayMs())
                         }
                     }
                 }
@@ -327,6 +380,7 @@ class YouTubeMediaTracker(
         }
 
         if (candidates.isEmpty()) {
+            isTrackingActiveSession = false
             repository.setActivePlayback(null)
             return
         }
@@ -338,27 +392,101 @@ class YouTubeMediaTracker(
         val (controller, meta, identity) = chosen
         val playbackState = controller.playbackState?.state
         val isPlaying = playbackState == PlaybackState.STATE_PLAYING
+        isTrackingActiveSession = isPlaying || playbackState == PlaybackState.STATE_BUFFERING
 
-        val cachedVerdict = verdictsByKey[identity.videoKey]
-        if (cachedVerdict == null) {
-            if (inFlightKeys.add(identity.videoKey)) {
-                val bitmapCopy = copyMetadataBitmap(meta)
-                launchClassification(controller, identity, bitmapCopy)
+        val rawNormTitle = YouTubeIdentityParser.normalizeTitleForDedup(identity.title)
+        val dedupTitleKey = if (YouTubeIdentityParser.isGenericDedupTitle(rawNormTitle, identity.videoId)) {
+            ""
+        } else {
+            rawNormTitle
+        }
+
+        var cachedVerdict: CatGuardVerdictDto? = null
+        var verdictToLog: CatGuardVerdictDto? = null
+        var launchNow = false
+        var scheduleDebounceForKey: String? = null
+
+        synchronized(dedupLock) {
+            cachedVerdict = verdictsByKey[identity.videoKey]
+            if (cachedVerdict == null && dedupTitleKey.isNotEmpty()) {
+                val byTitle = verdictsByNormalizedTitle[dedupTitleKey]
+                if (byTitle != null) {
+                    cachedVerdict = byTitle
+                    verdictsByKey[identity.videoKey] = byTitle
+                }
             }
-        } else if (identity.videoKey != lastLoggedVideoKey) {
-            lastLoggedVideoKey = identity.videoKey
+
+            if (cachedVerdict != null) {
+                val titleDiffers = dedupTitleKey.isEmpty() || dedupTitleKey != lastLoggedTitleNorm
+                if (identity.videoKey != lastLoggedVideoKey && titleDiffers) {
+                    lastLoggedVideoKey = identity.videoKey
+                    lastLoggedTitleNorm = dedupTitleKey.takeIf { it.isNotEmpty() }
+                    verdictToLog = cachedVerdict
+                }
+            } else {
+                val alreadyInFlight = identity.videoKey in inFlightKeys ||
+                    (dedupTitleKey.isNotEmpty() && dedupTitleKey in inFlightTitles)
+                if (!alreadyInFlight) {
+                    val metadataComplete = identity.videoId != null ||
+                        (identity.channelName.isNotBlank() && hasMetadataBitmap(meta))
+                    val debounceKey = dedupTitleKey.ifEmpty { identity.videoKey }
+                    if (metadataComplete) {
+                        pendingDebounceRunnables.remove(debounceKey)?.let { handler.removeCallbacks(it) }
+                        inFlightKeys.add(identity.videoKey)
+                        if (dedupTitleKey.isNotEmpty()) {
+                            inFlightTitles.add(dedupTitleKey)
+                        }
+                        launchNow = true
+                    } else if (!pendingDebounceRunnables.containsKey(debounceKey)) {
+                        scheduleDebounceForKey = debounceKey
+                    }
+                }
+            }
+        }
+
+        if (verdictToLog != null) {
+            val verdict = verdictToLog!!
             repository.recordEval(
                 EvalLogEntry(
                     videoId = identity.videoId ?: identity.videoKey,
                     title = identity.title,
                     channelName = identity.channelName,
-                    block = cachedVerdict.block,
-                    reason = cachedVerdict.matchedRule ?: cachedVerdict.reason,
-                    score = cachedVerdict.score,
+                    block = verdict.block,
+                    reason = verdict.matchedRule ?: verdict.reason,
+                    score = verdict.score,
                     timestampEpochSec = nowSec,
                     source = "YouTube"
                 )
             )
+        } else if (launchNow) {
+            // Only copy MediaMetadata artwork on the main thread when there is no videoId for InnerTube thumbnail fetch.
+            val bitmapCopy = if (identity.videoId == null) copyMetadataBitmap(meta) else null
+            launchClassification(controller, identity, dedupTitleKey, bitmapCopy)
+        } else if (scheduleDebounceForKey != null) {
+            val keyToSchedule = scheduleDebounceForKey!!
+            val fallbackVideoKey = identity.videoKey
+            val settleRunnable = Runnable {
+                synchronized(dedupLock) {
+                    pendingDebounceRunnables.remove(keyToSchedule)
+                }
+                if (running) {
+                    triggerClassificationForSettledMetadata(
+                        targetDebounceKey = keyToSchedule,
+                        fallbackVideoKey = fallbackVideoKey
+                    )
+                }
+            }
+            val added = synchronized(dedupLock) {
+                if (!pendingDebounceRunnables.containsKey(keyToSchedule)) {
+                    pendingDebounceRunnables[keyToSchedule] = settleRunnable
+                    true
+                } else {
+                    false
+                }
+            }
+            if (added) {
+                handler.postDelayed(settleRunnable, METADATA_SETTLE_DEBOUNCE_MS)
+            }
         }
 
         val guardActive = state.youtubeGuardEnabled && !state.isPaused(nowSec)
@@ -408,15 +536,103 @@ class YouTubeMediaTracker(
         )
     }
 
+    private fun triggerClassificationForSettledMetadata(
+        targetDebounceKey: String,
+        fallbackVideoKey: String
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val controllers = queryActiveSessions()
+        if (controllers.isEmpty()) return
+
+        val browserHint = repository.latestBrowserYoutubeHint()
+        val fgTitleHint = repository.latestForegroundYoutubeTitleHint()?.takeIf {
+            (nowMs - it.second) in 0L..15_000L
+        }?.first
+
+        val candidates = controllers.mapNotNull { controller ->
+            val meta = controller.metadata
+            val rawTitle = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?: if (controller.packageName == YOUTUBE_PACKAGE) fgTitleHint else null
+            val rawArtist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_AUTHOR)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            val mediaId = meta?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+            val mediaUri = meta?.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)
+            val identity = YouTubeIdentityParser.extractYouTubeMediaIdentity(
+                packageName = controller.packageName,
+                mediaId = mediaId,
+                mediaUri = mediaUri,
+                title = rawTitle,
+                artist = rawArtist,
+                browserHint = browserHint,
+                nowMs = nowMs
+            ) ?: return@mapNotNull null
+            Triple(controller, meta, identity)
+        }
+
+        val chosen = candidates.firstOrNull { it.first.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: candidates.firstOrNull { it.first.playbackState?.state == PlaybackState.STATE_BUFFERING }
+            ?: candidates.firstOrNull()
+            ?: return
+
+        val (controller, meta, identity) = chosen
+        val rawNorm = YouTubeIdentityParser.normalizeTitleForDedup(identity.title)
+        val dedupTitleKey = if (YouTubeIdentityParser.isGenericDedupTitle(rawNorm, identity.videoId)) {
+            ""
+        } else {
+            rawNorm
+        }
+        val currentKey = dedupTitleKey.ifEmpty { identity.videoKey }
+        if (currentKey != targetDebounceKey && identity.videoKey != fallbackVideoKey) {
+            return
+        }
+
+        val shouldLaunch = synchronized(dedupLock) {
+            val cached = verdictsByKey[identity.videoKey]
+                ?: dedupTitleKey.takeIf { it.isNotEmpty() }?.let { verdictsByNormalizedTitle[it] }
+            val inFlight = identity.videoKey in inFlightKeys ||
+                (dedupTitleKey.isNotEmpty() && dedupTitleKey in inFlightTitles)
+            if (cached != null || inFlight) {
+                false
+            } else {
+                inFlightKeys.add(identity.videoKey)
+                if (dedupTitleKey.isNotEmpty()) {
+                    inFlightTitles.add(dedupTitleKey)
+                }
+                true
+            }
+        }
+        if (shouldLaunch) {
+            val bitmapCopy = if (identity.videoId == null) copyMetadataBitmap(meta) else null
+            launchClassification(controller, identity, dedupTitleKey, bitmapCopy)
+        }
+    }
+
     private fun launchClassification(
         controller: MediaController,
         identity: YouTubeMediaIdentity,
+        dedupTitleKey: String,
         metadataBitmap: Bitmap?
     ) {
         scope.launch {
-            var fetchedBitmap: Bitmap? = null
             try {
+                // Fast cache check before touching InnerTube network endpoints or thumbnail decoding.
+                val quickCached = identity.videoId?.let { repository.catGuardPipeline.getCachedVerdict(it) }
+                if (quickCached != null) {
+                    applyClassificationResult(
+                        controller = controller,
+                        identity = identity,
+                        resolvedTitle = identity.title,
+                        resolvedChannel = identity.channelName,
+                        verdict = quickCached
+                    )
+                    return@launch
+                }
+
                 val meta: FetchedVideoMeta
+                val verdict: CatGuardVerdictDto
                 if (identity.videoId != null) {
                     val fetched = repository.innerTubeClient.fetchMetadata(identity.videoId).getOrNull()
                     meta = if (fetched != null) {
@@ -433,9 +649,13 @@ class YouTubeMediaTracker(
                             channelName = identity.channelName
                         )
                     }
-                    val thumbBytes = repository.innerTubeClient.fetchThumbnailBytes(identity.videoId)
-                    if (thumbBytes != null && thumbBytes.isNotEmpty()) {
-                        fetchedBitmap = BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)
+                    verdict = repository.catGuardPipeline.evaluateWithLazyThumbnail(meta) {
+                        val thumbBytes = repository.innerTubeClient.fetchThumbnailBytes(identity.videoId)
+                        if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                            BitmapFactory.decodeByteArray(thumbBytes, 0, thumbBytes.size)
+                        } else {
+                            null
+                        }
                     }
                 } else {
                     meta = FetchedVideoMeta(
@@ -445,69 +665,125 @@ class YouTubeMediaTracker(
                         channelId = "",
                         channelName = identity.channelName
                     )
+                    verdict = repository.catGuardPipeline.evaluate(meta, metadataBitmap)
                 }
 
-                val effectiveBitmap = fetchedBitmap ?: metadataBitmap
-                val verdict = repository.catGuardPipeline.evaluate(meta, effectiveBitmap)
-
-                if (verdictsByKey.size >= MAX_VERDICT_CACHE) {
-                    verdictsByKey.clear()
-                }
-                verdictsByKey[identity.videoKey] = verdict
-
-                val nowSec = System.currentTimeMillis() / 1000L
-                val pending = pendingUnclassifiedSecs.remove(identity.videoKey) ?: 0L
-                val state = repository.state.value
-                val guardActive = state.youtubeGuardEnabled && !state.isPaused(nowSec)
-                val overridden = identity.videoId != null && runCatching {
-                    ytBudgetIsVideoOverridden(state.youtubeBudgetJson, identity.videoId, nowSec.toULong())
-                }.getOrDefault(false)
-
-                if (verdict.block && pending > 0L && guardActive && !overridden) {
-                    val updated = repository.recordYoutubeWatchSecs(pending, nowSec)
-                    if (updated?.status?.blockingActive == true) {
-                        handler.post { pauseWithToast(controller) }
-                    }
-                }
-
-                lastLoggedVideoKey = identity.videoKey
-                repository.recordEval(
-                    EvalLogEntry(
-                        videoId = identity.videoId ?: identity.videoKey,
-                        title = meta.title.ifBlank { identity.title },
-                        channelName = meta.channelName.ifBlank { identity.channelName },
-                        block = verdict.block,
-                        reason = verdict.matchedRule ?: verdict.reason,
-                        score = verdict.score,
-                        timestampEpochSec = nowSec,
-                        source = "YouTube"
-                    )
+                applyClassificationResult(
+                    controller = controller,
+                    identity = identity,
+                    resolvedTitle = meta.title.ifBlank { identity.title },
+                    resolvedChannel = meta.channelName.ifBlank { identity.channelName },
+                    verdict = verdict
                 )
-
-                val currentActive = repository.activePlayback.value
-                if (currentActive?.videoKey == identity.videoKey) {
-                    repository.setActivePlayback(
-                        currentActive.copy(
-                            title = meta.title.ifBlank { currentActive.title },
-                            channelName = meta.channelName.ifBlank { currentActive.channelName },
-                            isClassifying = false,
-                            block = verdict.block,
-                            probability = verdict.score,
-                            reason = verdict.matchedRule ?: verdict.reason,
-                            countsTowardTimer = verdict.block && currentActive.isPlaying && guardActive && !overridden,
-                            updatedAtEpochSec = nowSec
-                        )
-                    )
-                }
             } catch (t: Throwable) {
                 Log.w(TAG, "YouTube classification failed for ${identity.videoKey}", t)
             } finally {
-                inFlightKeys.remove(identity.videoKey)
+                val hasVerdict = synchronized(dedupLock) {
+                    inFlightKeys.remove(identity.videoKey)
+                    if (dedupTitleKey.isNotEmpty()) {
+                        inFlightTitles.remove(dedupTitleKey)
+                    }
+                    verdictsByKey.containsKey(identity.videoKey)
+                }
+                if (!hasVerdict) {
+                    pendingUnclassifiedSecs.remove(identity.videoKey)
+                }
                 runCatching { metadataBitmap?.recycle() }
-                runCatching { fetchedBitmap?.recycle() }
             }
         }
     }
+
+    private fun applyClassificationResult(
+        controller: MediaController,
+        identity: YouTubeMediaIdentity,
+        resolvedTitle: String,
+        resolvedChannel: String,
+        verdict: CatGuardVerdictDto
+    ) {
+        val initialNorm = YouTubeIdentityParser.normalizeTitleForDedup(identity.title)
+        val resolvedNorm = YouTubeIdentityParser.normalizeTitleForDedup(resolvedTitle)
+        val initialDedup = if (YouTubeIdentityParser.isGenericDedupTitle(initialNorm, identity.videoId)) "" else initialNorm
+        val resolvedDedup = if (YouTubeIdentityParser.isGenericDedupTitle(resolvedNorm, identity.videoId)) "" else resolvedNorm
+        val effectiveDedupTitle = resolvedDedup.ifEmpty { initialDedup }
+
+        val shouldLog = synchronized(dedupLock) {
+            if (verdictsByKey.size >= MAX_VERDICT_CACHE) {
+                verdictsByKey.clear()
+            }
+            verdictsByKey[identity.videoKey] = verdict
+
+            if (verdictsByNormalizedTitle.size >= MAX_VERDICT_CACHE) {
+                verdictsByNormalizedTitle.clear()
+            }
+            if (initialDedup.isNotEmpty()) {
+                verdictsByNormalizedTitle[initialDedup] = verdict
+            }
+            if (resolvedDedup.isNotEmpty()) {
+                verdictsByNormalizedTitle[resolvedDedup] = verdict
+            }
+
+            val titleDiffers = effectiveDedupTitle.isEmpty() || effectiveDedupTitle != lastLoggedTitleNorm
+            val log = identity.videoKey != lastLoggedVideoKey && titleDiffers
+            if (log) {
+                lastLoggedVideoKey = identity.videoKey
+                lastLoggedTitleNorm = effectiveDedupTitle.takeIf { it.isNotEmpty() }
+            }
+            log
+        }
+
+        val nowSec = repository.effectiveNowEpochSec()
+        val pending = pendingUnclassifiedSecs.remove(identity.videoKey) ?: 0L
+        val state = repository.state.value
+        val guardActive = state.youtubeGuardEnabled && !state.isPaused(nowSec)
+        val overridden = identity.videoId != null && runCatching {
+            ytBudgetIsVideoOverridden(state.youtubeBudgetJson, identity.videoId, nowSec.toULong())
+        }.getOrDefault(false)
+
+        if (verdict.block && pending > 0L && guardActive && !overridden) {
+            val updated = repository.recordYoutubeWatchSecs(pending, nowSec)
+            if (updated?.status?.blockingActive == true) {
+                handler.post { pauseWithToast(controller) }
+            }
+        }
+
+        if (shouldLog) {
+            repository.recordEval(
+                EvalLogEntry(
+                    videoId = identity.videoId ?: identity.videoKey,
+                    title = resolvedTitle,
+                    channelName = resolvedChannel,
+                    block = verdict.block,
+                    reason = verdict.matchedRule ?: verdict.reason,
+                    score = verdict.score,
+                    timestampEpochSec = nowSec,
+                    source = "YouTube"
+                )
+            )
+        }
+
+        val currentActive = repository.activePlayback.value
+        if (currentActive?.videoKey == identity.videoKey) {
+            repository.setActivePlayback(
+                currentActive.copy(
+                    title = resolvedTitle.ifBlank { currentActive.title },
+                    channelName = resolvedChannel.ifBlank { currentActive.channelName },
+                    isClassifying = false,
+                    block = verdict.block,
+                    probability = verdict.score,
+                    reason = verdict.matchedRule ?: verdict.reason,
+                    countsTowardTimer = verdict.block && currentActive.isPlaying && guardActive && !overridden,
+                    updatedAtEpochSec = nowSec
+                )
+            )
+        }
+    }
+
+    private fun hasMetadataBitmap(meta: MediaMetadata?): Boolean =
+        meta != null && (
+            meta.getBitmap(MediaMetadata.METADATA_KEY_ART) != null ||
+                meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) != null ||
+                meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON) != null
+            )
 
     private fun copyMetadataBitmap(meta: MediaMetadata?): Bitmap? {
         if (meta == null) return null
@@ -518,7 +794,7 @@ class YouTubeMediaTracker(
         return runCatching { raw.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
     }
 
-    private fun runSelfHealAndPauseExpiryCheck(forceCheck: Boolean = false) {
+    private fun runSelfHealAndPauseExpiryCheck(nowElapsedMs: Long, forceCheck: Boolean = false) {
         val nowSec = repository.effectiveNowEpochSec()
         val state = repository.state.value
         val isPaused = state.isPaused(nowSec)
@@ -528,11 +804,11 @@ class YouTubeMediaTracker(
         }
         wasPausedOnLastTick = isPaused
 
-        if (!forceCheck) {
-            selfHealTickCounter += 1
-            if (selfHealTickCounter < 10) return
-            selfHealTickCounter = 0
+        if (!forceCheck && (nowElapsedMs - lastSelfHealElapsedMs) < SELF_HEAL_INTERVAL_MS) {
+            return
         }
+        lastSelfHealElapsedMs = nowElapsedMs
+
         if (forceCheck) {
             repository.syncNetClockAsync()
         }
@@ -575,7 +851,10 @@ class YouTubeMediaTracker(
     companion object {
         private const val TAG = "YouTubeMediaTracker"
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
-        private const val TICK_INTERVAL_MS = 1_000L
+        private const val ACTIVE_TICK_INTERVAL_MS = 1_000L
+        private const val IDLE_TICK_INTERVAL_MS = 10_000L
+        private const val SELF_HEAL_INTERVAL_MS = 10_000L
+        private const val METADATA_SETTLE_DEBOUNCE_MS = 450L
         private const val MAX_PENDING_UNCLASSIFIED_SECS = 15L
         private const val MAX_VERDICT_CACHE = 200
     }

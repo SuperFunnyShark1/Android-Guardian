@@ -47,7 +47,7 @@ sealed interface ReelsDecision {
 
 /**
  * Pure JVM testable state machine for Instagram Reels scroll debouncing and
- * unique Reel counting within a fixed 15-Reels / 6-hour rolling window.
+ * unique Reel counting within a fixed 40-Reels / 6-hour rolling window.
  */
 class ReelsScrollTracker(
     private val selectors: ReelsSelectors,

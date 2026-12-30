@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,18 +22,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Warning
+import com.androidguardian.ui.theme.AppThemePreference
+import com.androidguardian.ui.theme.GuardianIcons
+import com.androidguardian.ui.theme.LocalGuardianColors
+import com.androidguardian.ui.theme.OutlinedGuardianText
+import com.androidguardian.ui.theme.ResolvedAppTheme
+import com.androidguardian.ui.theme.guardianCardColors
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,9 +57,6 @@ import com.androidguardian.data.ActiveYoutubePlayback
 import com.androidguardian.data.EvalLogEntry
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
-import com.androidguardian.ui.theme.AccentAmber
-import com.androidguardian.ui.theme.AccentEmerald
-import com.androidguardian.ui.theme.DangerCrimson
 import uniffi.guardian_bridge.BudgetStatusDto
 
 @Composable
@@ -67,11 +68,18 @@ fun DashboardScreen(
     evalLog: List<EvalLogEntry>,
     notificationAccessGranted: Boolean,
     notificationListenerConnected: Boolean,
+    themePreference: AppThemePreference = AppThemePreference.AUTO,
+    resolvedAppTheme: ResolvedAppTheme = ResolvedAppTheme.DEFAULT,
+    themeSoundEnabled: Boolean = true,
+    onSelectThemePreference: (AppThemePreference) -> Unit = {},
+    onToggleThemeSound: (Boolean) -> Unit = {},
     onRequestPause: () -> Unit,
     onActivateOverride: (String) -> Unit,
     onOpenYoutubeHistory: () -> Unit
 ) {
     val context = LocalContext.current
+    val semantics = LocalGuardianColors.current
+    val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
     val isPaused = state.isPaused(nowEpochSec)
     var overrideUrl by remember { mutableStateOf("") }
 
@@ -83,22 +91,75 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_guardian_logo),
-                contentDescription = "Android Guardian Logo",
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_guardian_logo),
+                    contentDescription = "Android Guardian Logo",
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+                OutlinedGuardianText(
+                    text = "Android Guardian",
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            CompactThemeSelectorButton(
+                preference = themePreference,
+                resolvedTheme = resolvedAppTheme,
+                onSelectPreference = onSelectThemePreference,
+                soundEnabled = themeSoundEnabled,
+                onToggleSound = onToggleThemeSound
             )
-            Text("Android Guardian", style = MaterialTheme.typography.headlineSmall)
+        }
+
+        if (resolvedAppTheme != ResolvedAppTheme.DEFAULT) {
+            val (seasonIcon, seasonLabel) = when (resolvedAppTheme) {
+                ResolvedAppTheme.CHRISTMAS -> GuardianIcons.AcUnit to "Merry Christmas • December Theme"
+                ResolvedAppTheme.HALLOWEEN -> GuardianIcons.HalloweenPumpkin to "October Halloween Theme"
+                ResolvedAppTheme.DEFAULT -> GuardianIcons.Palette to ""
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f),
+                border = BorderStroke(1.dp, semantics.accent.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = seasonIcon,
+                        contentDescription = null,
+                        tint = semantics.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = seasonLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantics.accent
+                    )
+                }
+            }
         }
 
         if (!notificationAccessGranted) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors = guardianCardColors(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f)),
+                border = cardBorder,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -107,14 +168,14 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Warning,
+                            imageVector = GuardianIcons.Warning,
                             contentDescription = null,
-                            tint = AccentAmber
+                            tint = semantics.accent
                         )
                         Text(
                             "Notification Access Required for YouTube",
                             style = MaterialTheme.typography.titleMedium,
-                            color = AccentAmber
+                            color = semantics.accent
                         )
                     }
                     Text(
@@ -136,7 +197,8 @@ fun DashboardScreen(
 
         // Protection status card
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -145,9 +207,9 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Shield,
+                        imageVector = GuardianIcons.Shield,
                         contentDescription = null,
-                        tint = if (isPaused) AccentAmber else AccentEmerald
+                        tint = if (isPaused) semantics.accent else semantics.success
                     )
                     Text(
                         text = if (isPaused) "Protection Paused" else "Protection Active",
@@ -170,7 +232,10 @@ fun DashboardScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (!isPaused) {
-                    OutlinedButton(onClick = onRequestPause) {
+                    OutlinedButton(
+                        onClick = onRequestPause,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+                    ) {
                         Text("Pause 15 min (Challenge-gated)")
                     }
                 }
@@ -184,7 +249,8 @@ fun DashboardScreen(
         val resetSecs = budgetStatus.resetsAt?.let { it.toLong() - nowEpochSec }?.coerceAtLeast(0L) ?: 0L
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -194,7 +260,7 @@ fun DashboardScreen(
                         if (budgetStatus.blockingActive) " • CAP REACHED" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (budgetStatus.blockingActive) DangerCrimson else MaterialTheme.colorScheme.onSurface
+                    color = if (budgetStatus.blockingActive) semantics.danger else MaterialTheme.colorScheme.onSurface
                 )
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 Text(
@@ -224,7 +290,7 @@ fun DashboardScreen(
                                 Text(
                                     text = if (activePlayback.isPlaying) "NOW PLAYING" else "PAUSED",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (activePlayback.isPlaying) AccentAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (activePlayback.isPlaying) semantics.accent else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 VerdictPill(
                                     isClassifying = activePlayback.isClassifying,
@@ -286,7 +352,8 @@ fun DashboardScreen(
 
         // Latest detected videos preview
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,7 +363,10 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Latest Detected Videos", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = onOpenYoutubeHistory) {
+                    TextButton(
+                        onClick = onOpenYoutubeHistory,
+                        colors = ButtonDefaults.textButtonColors(contentColor = semantics.accent)
+                    ) {
                         Text("View All")
                     }
                 }
@@ -342,26 +412,28 @@ fun DashboardScreen(
         val extraPackagesCount = (state.blockedPackages.size - GuardianStateStore.PERMANENT_BLOCKED_PACKAGES.size).coerceAtLeast(0)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = guardianCardColors(),
+                border = cardBorder,
                 modifier = Modifier.weight(1f)
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Blocked Apps", style = MaterialTheme.typography.titleMedium)
-                    Text("${state.blockedPackages.size} locked", style = MaterialTheme.typography.bodyMedium, color = AccentAmber)
+                    Text("${state.blockedPackages.size} locked", style = MaterialTheme.typography.bodyMedium, color = semantics.accent)
                     Text(
-                        "4 permanent + $extraPackagesCount custom",
+                        "${GuardianStateStore.PERMANENT_BLOCKED_PACKAGES.size} permanent + $extraPackagesCount custom",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = guardianCardColors(),
+                border = cardBorder,
                 modifier = Modifier.weight(1f)
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Instagram Reels", style = MaterialTheme.typography.titleMedium)
-                    Text("${reelsStatus.used} / ${reelsStatus.limit}", style = MaterialTheme.typography.bodyMedium, color = AccentEmerald)
+                    Text("${reelsStatus.used} / ${reelsStatus.limit}", style = MaterialTheme.typography.bodyMedium, color = semantics.success)
                     val reelsResetText = reelsStatus.resetsAtEpochSec?.let {
                         "Resets in ${formatHhMmSs((it - nowEpochSec).coerceAtLeast(0L))}"
                     } ?: "6h rolling window"
@@ -376,7 +448,8 @@ fun DashboardScreen(
 
         // Private DNS helper card
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -387,7 +460,6 @@ fun DashboardScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 DnsCopyRow(context, "Adult Filter", "adult-filter-dns.cleanbrowsing.org")
-                DnsCopyRow(context, "Family Filter", "family-filter-dns.cleanbrowsing.org")
             }
         }
     }
@@ -399,10 +471,11 @@ internal fun VerdictPill(
     block: Boolean?,
     probability: Float?
 ) {
+    val semantics = LocalGuardianColors.current
     val (label, bgColor) = when {
-        isClassifying || block == null -> "ANALYZING" to AccentAmber
-        block -> "BLOCKED${probability?.let { " ${formatAiProbabilityPercent(it)}" }.orEmpty()}" to DangerCrimson
-        else -> "ALLOWED${probability?.let { " ${formatAiProbabilityPercent(it)}" }.orEmpty()}" to AccentEmerald
+        isClassifying || block == null -> "ANALYZING" to semantics.accent
+        block -> "BLOCKED${probability?.let { " ${formatAiProbabilityPercent(it)}" }.orEmpty()}" to semantics.danger
+        else -> "ALLOWED${probability?.let { " ${formatAiProbabilityPercent(it)}" }.orEmpty()}" to semantics.success
     }
     Box(
         modifier = Modifier
@@ -427,15 +500,18 @@ private fun DnsCopyRow(context: Context, label: String, host: String) {
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = AccentAmber)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = LocalGuardianColors.current.accent)
             Text(host, style = MaterialTheme.typography.bodyMedium)
         }
-        OutlinedButton(onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText(label, host))
-            Toast.makeText(context, "Copied $host", Toast.LENGTH_SHORT).show()
-        }) {
-            Icon(Icons.Default.ContentCopy, contentDescription = "Copy DNS hostname")
+        OutlinedButton(
+            onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText(label, host))
+                Toast.makeText(context, "Copied $host", Toast.LENGTH_SHORT).show()
+            },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = LocalGuardianColors.current.accent)
+        ) {
+            Icon(GuardianIcons.ContentCopy, contentDescription = "Copy DNS hostname")
         }
     }
 }

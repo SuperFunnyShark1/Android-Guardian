@@ -1,6 +1,7 @@
 package com.androidguardian.data
 
 import android.content.Context
+import com.androidguardian.ui.theme.AppThemePreference
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.guardian_bridge.defaultConfigJson
@@ -11,12 +12,10 @@ import uniffi.guardian_bridge.ytBudgetDefaultJson
 import java.io.File
 
 enum class PrivateDnsFilterMode(val id: String, val host: String, val label: String) {
-    ADULT("adult", "adult-filter-dns.cleanbrowsing.org", "Adult Filter"),
-    FAMILY("family", "family-filter-dns.cleanbrowsing.org", "Family Filter");
+    ADULT("adult", "adult-filter-dns.cleanbrowsing.org", "Adult Filter");
 
     companion object {
-        fun fromId(raw: String?): PrivateDnsFilterMode =
-            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: ADULT
+        fun fromId(@Suppress("UNUSED_PARAMETER") raw: String?): PrivateDnsFilterMode = ADULT
     }
 }
 
@@ -42,7 +41,12 @@ data class GuardianState(
     val productionLockdownDebugging: Boolean = false,
     val productionLockdownFactoryReset: Boolean = false,
     val setupCompleted: Boolean = false,
-    val qotdCommittedDayNum: Long? = null
+    val qotdCommittedDayNum: Long? = null,
+    val themePreference: AppThemePreference = AppThemePreference.AUTO,
+    val themeEffectsSoundEnabled: Boolean = true,
+    val instagramBlockedKeywords: List<String> = emptyList(),
+    val instagramBlockedProfiles: List<String> = emptyList(),
+    val defaultRemovablePackagesSeeded: Boolean = true
 ) {
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
@@ -87,14 +91,20 @@ class GuardianStateStore(private val context: Context) {
     private val lock = Any()
     private val keyFile = File(context.filesDir, "guardian.key")
     private val stateFile = File(context.filesDir, "guardian_state.json")
+    private var cachedKeyHex: String? = null
 
     private fun getOrCreateKeyHexLocked(): String {
+        cachedKeyHex?.let { return it }
         if (keyFile.exists()) {
             val existing = keyFile.readText().trim()
-            if (existing.length == 64) return existing
+            if (existing.length == 64) {
+                cachedKeyHex = existing
+                return existing
+            }
         }
         val key = hmacGenerateKeyHex()
         atomicWriteText(keyFile, key)
+        cachedKeyHex = key
         return key
     }
 
@@ -113,7 +123,12 @@ class GuardianStateStore(private val context: Context) {
             }
             val obj = JSONObject(payload)
             val loadedPackages = obj.optJSONArray("blocked_packages").toStringList()
-            val enforcedPackages = enforcePermanentPackages(loadedPackages)
+            val alreadySeeded = obj.optBoolean("default_removable_packages_seeded", false)
+            val enforcedPackages = if (alreadySeeded) {
+                enforcePermanentPackages(loadedPackages)
+            } else {
+                enforcePermanentPackages(loadedPackages + DEFAULT_REMOVABLE_BLOCKED_PACKAGES)
+            }
             val windowStarted = if (obj.isNull("reels_window_started_at") || !obj.has("reels_window_started_at")) {
                 null
             } else {
@@ -124,7 +139,7 @@ class GuardianStateStore(private val context: Context) {
             } else {
                 0
             }
-            GuardianState(
+            val loaded = GuardianState(
                 blockedPackages = enforcedPackages,
                 blockedDomains = obj.optJSONArray("blocked_domains").toStringList(),
                 blockedUrlPaths = obj.optJSONArray("blocked_url_paths").toStringList(),
@@ -138,12 +153,25 @@ class GuardianStateStore(private val context: Context) {
                 productionLockdownDebugging = obj.optBoolean("production_lockdown_debugging", false),
                 productionLockdownFactoryReset = obj.optBoolean("production_lockdown_factory_reset", false),
                 setupCompleted = obj.optBoolean("setup_completed", false),
-                qotdCommittedDayNum = if (obj.isNull("qotd_committed_day_num") || !obj.has("qotd_committed_day_num")) null else obj.optLong("qotd_committed_day_num")
+                qotdCommittedDayNum = if (obj.isNull("qotd_committed_day_num") || !obj.has("qotd_committed_day_num")) null else obj.optLong("qotd_committed_day_num"),
+                themePreference = AppThemePreference.fromId(obj.optString("theme_preference", AppThemePreference.AUTO.id)),
+                themeEffectsSoundEnabled = obj.optBoolean("theme_effects_sound_enabled", true),
+                instagramBlockedKeywords = obj.optJSONArray("instagram_blocked_keywords").toStringList(),
+                instagramBlockedProfiles = obj.optJSONArray("instagram_blocked_profiles").toStringList(),
+                defaultRemovablePackagesSeeded = true
             )
+            if (!alreadySeeded) {
+                saveLocked(loaded)
+            }
+            loaded
         }.getOrElse { defaultState() }
     }
 
     fun save(state: GuardianState) = synchronized(lock) {
+        saveLocked(state)
+    }
+
+    private fun saveLocked(state: GuardianState) {
         val enforcedState = state.copy(
             blockedPackages = enforcePermanentPackages(state.blockedPackages)
         )
@@ -174,6 +202,11 @@ class GuardianStateStore(private val context: Context) {
             } else {
                 put("qotd_committed_day_num", JSONObject.NULL)
             }
+            put("theme_preference", enforcedState.themePreference.id)
+            put("theme_effects_sound_enabled", enforcedState.themeEffectsSoundEnabled)
+            put("instagram_blocked_keywords", JSONArray(enforcedState.instagramBlockedKeywords))
+            put("instagram_blocked_profiles", JSONArray(enforcedState.instagramBlockedProfiles))
+            put("default_removable_packages_seeded", enforcedState.defaultRemovablePackagesSeeded)
         }
         val payload = payloadObj.toString()
         val key = getOrCreateKeyHexLocked()
@@ -199,7 +232,7 @@ class GuardianStateStore(private val context: Context) {
         val def = JSONObject(defaultConfigJson())
         val defaultPkgs = def.optJSONArray("blocked_packages").toStringList()
         return GuardianState(
-            blockedPackages = enforcePermanentPackages(defaultPkgs),
+            blockedPackages = initialBlockedPackages(defaultPkgs),
             blockedDomains = def.optJSONArray("blocked_domains").toStringList(),
             blockedUrlPaths = emptyList(),
             allowedBypassPackages = emptyList(),
@@ -212,7 +245,12 @@ class GuardianStateStore(private val context: Context) {
             productionLockdownDebugging = false,
             productionLockdownFactoryReset = false,
             setupCompleted = false,
-            qotdCommittedDayNum = null
+            qotdCommittedDayNum = null,
+            themePreference = AppThemePreference.AUTO,
+            themeEffectsSoundEnabled = true,
+            instagramBlockedKeywords = emptyList(),
+            instagramBlockedProfiles = emptyList(),
+            defaultRemovablePackagesSeeded = true
         )
     }
 
@@ -222,17 +260,34 @@ class GuardianStateStore(private val context: Context) {
     }
 
     companion object {
-        const val REELS_HARD_LIMIT = 15
+        const val REELS_HARD_LIMIT = 40
         const val REELS_WINDOW_SECS = 6L * 3600L
 
         val PERMANENT_BLOCKED_PACKAGES: List<String> = listOf(
-            "com.zhiliaoapp.musically", // TikTok (Global)
-            "com.ss.android.ugc.trill", // TikTok (Asia)
-            "com.twitter.android",      // X / Twitter
-            "com.reddit.frontpage"      // Reddit
+            "com.zhiliaoapp.musically",        // TikTok (Global)
+            "com.ss.android.ugc.trill",        // TikTok (Asia)
+            "com.twitter.android",             // X / Twitter
+            "com.reddit.frontpage",            // Reddit
+            "com.ninegag.android.app",         // 9GAG
+            "com.patreon.android",             // Patreon
+            "com.tumblr",                      // Tumblr
+            "xyz.blueskyweb.app",              // Bluesky
+            "jp.pxv.android",                  // Pixiv
+            "com.deviantart.android.damobile", // DeviantArt
+            "com.imgur.mobile",                // Imgur
+            "mobi.ifunny",                     // iFunny
+            "com.vkontakte.android",           // VK
+            "com.fetlife"                      // FetLife
+        )
+
+        val DEFAULT_REMOVABLE_BLOCKED_PACKAGES: List<String> = listOf(
+            "org.telegram.messenger"           // Telegram (blocked by default, removable via 5-quote challenge)
         )
 
         fun enforcePermanentPackages(packages: List<String>): List<String> =
             (PERMANENT_BLOCKED_PACKAGES + packages.map { it.trim().lowercase() }.filter { it.isNotBlank() }).distinct()
+
+        fun initialBlockedPackages(extraPackages: List<String> = emptyList()): List<String> =
+            enforcePermanentPackages(DEFAULT_REMOVABLE_BLOCKED_PACKAGES + extraPackages)
     }
 }

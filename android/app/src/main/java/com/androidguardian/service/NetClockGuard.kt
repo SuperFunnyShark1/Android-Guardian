@@ -1,5 +1,6 @@
 package com.androidguardian.service
 
+import com.androidguardian.youtube.InnerTubeClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.ZonedDateTime
@@ -66,7 +67,7 @@ class NetClockGuard(
 
     companion object {
         private val httpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            InnerTubeClient.sharedHttpClient.newBuilder()
                 .connectTimeout(3, TimeUnit.SECONDS)
                 .readTimeout(3, TimeUnit.SECONDS)
                 .build()

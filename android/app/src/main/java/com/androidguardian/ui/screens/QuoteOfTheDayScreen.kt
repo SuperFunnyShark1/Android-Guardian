@@ -13,12 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -48,14 +42,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.androidguardian.data.LoadedArtwork
 import com.androidguardian.ui.QuoteOfTheDayState
-import com.androidguardian.ui.theme.QotdBorder
-import com.androidguardian.ui.theme.QotdCard
-import com.androidguardian.ui.theme.QotdCardWarm
-import com.androidguardian.ui.theme.QotdGold
-import com.androidguardian.ui.theme.QotdGoldDeep
-import com.androidguardian.ui.theme.QotdHopeGreen
-import com.androidguardian.ui.theme.QotdInk
-import com.androidguardian.ui.theme.QotdMuted
+import com.androidguardian.ui.theme.GuardianIcons
+import com.androidguardian.ui.theme.LocalGuardianColors
 import com.androidguardian.ui.theme.QuoteAttributionStyle
 import com.androidguardian.ui.theme.QuotePassageStyle
 
@@ -70,11 +58,15 @@ fun QuoteOfTheDayScreen(
     onToggleCarryIntoToday: (Long) -> Unit
 ) {
     val context = LocalContext.current
+    val semantics = LocalGuardianColors.current
     var showExplanation by rememberSaveable(qotd?.quoteId) { mutableStateOf(false) }
 
-    val player = remember { ExoPlayer.Builder(context).build() }
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
     DisposableEffect(Unit) {
-        onDispose { player.release() }
+        onDispose {
+            player?.release()
+            player = null
+        }
     }
 
     Column(
@@ -84,7 +76,7 @@ fun QuoteOfTheDayScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Radiant Dawn header
+        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -95,33 +87,33 @@ fun QuoteOfTheDayScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.WbSunny,
+                    imageVector = GuardianIcons.WbSunny,
                     contentDescription = null,
-                    tint = QotdGold
+                    tint = MaterialTheme.colorScheme.primary
                 )
                 Column {
                     Text(
                         text = "Quote of the Day",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = QotdInk
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
                         text = qotd?.formattedDate ?: "Today",
                         style = MaterialTheme.typography.labelMedium,
-                        color = QotdMuted
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
             if (qotd != null) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = QotdCardWarm,
-                    border = BorderStroke(1.dp, QotdBorder)
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Text(
                         text = "#${qotd.index + 1} / ${qotd.totalQuotes}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = QotdGoldDeep,
+                        color = semantics.accent,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -130,14 +122,14 @@ fun QuoteOfTheDayScreen(
 
         if (qotd == null) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = QotdCard),
-                border = BorderStroke(1.dp, QotdBorder),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     "Unable to load Quote of the Day.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = QotdInk,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(16.dp)
                 )
             }
@@ -147,8 +139,8 @@ fun QuoteOfTheDayScreen(
         // Featured Western public-domain artwork
         if (artwork != null && !artwork.bitmap.isRecycled) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = QotdCard),
-                border = BorderStroke(1.dp, QotdBorder),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -164,14 +156,14 @@ fun QuoteOfTheDayScreen(
                     Text(
                         text = "${artwork.entry.title} — ${artwork.entry.artist} (${artwork.entry.year})",
                         style = MaterialTheme.typography.titleSmall,
-                        color = QotdInk,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold
                     )
                     if (artwork.entry.significance.isNotBlank()) {
                         Text(
                             text = artwork.entry.significance,
                             style = MaterialTheme.typography.bodySmall,
-                            color = QotdMuted
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -180,24 +172,24 @@ fun QuoteOfTheDayScreen(
 
         // Quote passage card
         Card(
-            colors = CardDefaults.cardColors(containerColor = QotdCard),
-            border = BorderStroke(1.dp, QotdBorder),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = qotd.categoryLabel.uppercase(),
                     style = MaterialTheme.typography.labelMedium,
-                    color = QotdGoldDeep,
+                    color = semantics.accent,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "“${qotd.text}”",
-                    style = QuotePassageStyle.copy(color = QotdInk)
+                    style = QuotePassageStyle.copy(color = MaterialTheme.colorScheme.onSurface)
                 )
                 Text(
                     text = qotd.attribution,
-                    style = QuoteAttributionStyle.copy(color = QotdGoldDeep)
+                    style = QuoteAttributionStyle.copy(color = semantics.accent)
                 )
 
                 val normalizedAudioPath = remember(qotd.audioFile) {
@@ -219,49 +211,54 @@ fun QuoteOfTheDayScreen(
                     OutlinedButton(
                         onClick = {
                             if (audioAvailable && normalizedAudioPath != null) {
-                                player.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///$normalizedAudioPath")))
-                                player.prepare()
-                                player.play()
+                                val activePlayer = player ?: ExoPlayer.Builder(context).build().also {
+                                    player = it
+                                }
+                                activePlayer.setMediaItem(
+                                    MediaItem.fromUri(Uri.parse("asset:///$normalizedAudioPath"))
+                                )
+                                activePlayer.prepare()
+                                activePlayer.play()
                             }
                         },
                         enabled = audioAvailable,
-                        border = BorderStroke(1.dp, QotdBorder)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.VolumeUp,
+                            imageVector = GuardianIcons.VolumeUp,
                             contentDescription = null,
-                            tint = QotdGoldDeep,
+                            tint = semantics.accent,
                             modifier = Modifier.padding(end = 6.dp)
                         )
                         Text(
                             if (audioAvailable) "Listen (James)" else "Audio Not Synced",
-                            color = QotdInk
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
 
                     TextButton(onClick = { showExplanation = !showExplanation }) {
                         Text(
                             if (showExplanation) "Hide Explanation" else "Show Explanation",
-                            color = QotdGoldDeep
+                            color = semantics.accent
                         )
                         Icon(
-                            imageVector = if (showExplanation) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            imageVector = if (showExplanation) GuardianIcons.ExpandLess else GuardianIcons.ExpandMore,
                             contentDescription = null,
-                            tint = QotdGoldDeep
+                            tint = semantics.accent
                         )
                     }
                 }
 
                 if (showExplanation && qotd.explanation.isNotBlank()) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = QotdCardWarm),
-                        border = BorderStroke(1.dp, QotdBorder),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = qotd.explanation,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = QotdInk,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(12.dp)
                         )
                     }
@@ -273,14 +270,14 @@ fun QuoteOfTheDayScreen(
         Button(
             onClick = { onToggleCarryIntoToday(qotd.dayNum) },
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (isCarriedToday) QotdHopeGreen else QotdGold,
-                contentColor = MaterialTheme.colorScheme.onPrimary
+                containerColor = if (isCarriedToday) semantics.success else MaterialTheme.colorScheme.primary,
+                contentColor = if (isCarriedToday) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onPrimary
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
             if (isCarriedToday) {
                 Icon(
-                    imageVector = Icons.Default.CheckCircle,
+                    imageVector = GuardianIcons.CheckCircle,
                     contentDescription = null,
                     modifier = Modifier.padding(end = 6.dp)
                 )
@@ -297,25 +294,28 @@ fun QuoteOfTheDayScreen(
         ) {
             OutlinedButton(
                 onClick = { onStepOffset(-1) },
-                border = BorderStroke(1.dp, QotdBorder),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Previous", color = QotdInk)
+                Text("Previous", color = MaterialTheme.colorScheme.onSurface)
             }
             OutlinedButton(
                 onClick = onResetToday,
                 enabled = offset != 0,
-                border = BorderStroke(1.dp, QotdBorder),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Today", color = if (offset != 0) QotdGoldDeep else QotdMuted)
+                Text(
+                    "Today",
+                    color = if (offset != 0) semantics.accent else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             OutlinedButton(
                 onClick = { onStepOffset(1) },
-                border = BorderStroke(1.dp, QotdBorder),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Next", color = QotdInk)
+                Text("Next", color = MaterialTheme.colorScheme.onSurface)
             }
         }
     }

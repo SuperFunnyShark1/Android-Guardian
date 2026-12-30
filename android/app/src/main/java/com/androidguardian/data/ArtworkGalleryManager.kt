@@ -157,7 +157,7 @@ class ArtworkGalleryManager(private val appContext: Context) {
 
             if (entry.sha256.isNotBlank()) {
                 val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-                val hex = digest.joinToString("") { "%02x".format(it) }
+                val hex = sha256Hex(digest)
                 if (!hex.equals(entry.sha256.trim(), ignoreCase = true)) {
                     return@synchronized null
                 }
@@ -167,12 +167,12 @@ class ArtworkGalleryManager(private val appContext: Context) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
             var sampleSize = 1
-            while (maxDim / sampleSize > 1080) {
+            while (maxDim / sampleSize > MAX_ARTWORK_DIM_PX) {
                 sampleSize *= 2
             }
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 ?: return@synchronized null
@@ -193,5 +193,20 @@ class ArtworkGalleryManager(private val appContext: Context) {
         val prev = activeArtwork
         activeArtwork = null
         runCatching { prev?.bitmap?.recycle() }
+    }
+
+    companion object {
+        private const val MAX_ARTWORK_DIM_PX = 900
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
+        private fun sha256Hex(bytes: ByteArray): String {
+            val out = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                out[i * 2] = HEX_CHARS[v ushr 4]
+                out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+            }
+            return String(out)
+        }
     }
 }

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.UserManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,18 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Shield
+import com.androidguardian.ui.theme.GuardianIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,16 +40,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.androidguardian.BuildConfig
 import com.androidguardian.data.GuardianState
-import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.DeviceOwnerStatus
 import com.androidguardian.service.SetupStepCheck
-import com.androidguardian.ui.theme.AccentAmber
-import com.androidguardian.ui.theme.AccentEmerald
-import com.androidguardian.ui.theme.DangerCrimson
+import com.androidguardian.ui.theme.AppThemePreference
+import com.androidguardian.ui.theme.LocalGuardianColors
+import com.androidguardian.ui.theme.OutlinedGuardianText
+import com.androidguardian.ui.theme.ResolvedAppTheme
+import com.androidguardian.ui.theme.guardianCardColors
 
 @Composable
 fun OnboardingScreen(
@@ -68,9 +63,13 @@ fun OnboardingScreen(
     accessibilityConnected: Boolean = false,
     notificationAccessGranted: Boolean = false,
     notificationListenerConnected: Boolean = false,
+    themePreference: AppThemePreference = AppThemePreference.AUTO,
+    resolvedAppTheme: ResolvedAppTheme = ResolvedAppTheme.DEFAULT,
+    themeSoundEnabled: Boolean = true,
+    onSelectThemePreference: (AppThemePreference) -> Unit = {},
+    onToggleThemeSound: (Boolean) -> Unit = {},
     onRefreshSetupChecks: () -> Unit = {},
     onActivateTamperGuard: () -> Unit = {},
-    onSetPrivateDnsFilterMode: (PrivateDnsFilterMode) -> Unit = {},
     onSetProductionLockdownDebugging: (Boolean) -> Unit = {},
     onSetProductionLockdownFactoryReset: (Boolean) -> Unit = {},
     onRequestPauseProtection: () -> Unit = {},
@@ -78,6 +77,8 @@ fun OnboardingScreen(
     onPrepareFastDevUninstall: () -> Boolean = { false }
 ) {
     val context = LocalContext.current
+    val semantics = LocalGuardianColors.current
+    val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
     val isPaused = state.isPaused(nowEpochSec)
     val tamperGuardActive = state.isTamperGuardActive(nowEpochSec)
 
@@ -88,11 +89,33 @@ fun OnboardingScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Guided Setup & Protection", style = MaterialTheme.typography.headlineSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            OutlinedGuardianText(
+                text = "Guided Setup & Protection",
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+            CompactThemeSelectorButton(
+                preference = themePreference,
+                resolvedTheme = resolvedAppTheme,
+                onSelectPreference = onSelectThemePreference,
+                soundEnabled = themeSoundEnabled,
+                onToggleSound = onToggleThemeSound
+            )
+        }
 
         // Setup Progress & Tamper Guard Gate Card
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -113,14 +136,14 @@ fun OnboardingScreen(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (tamperGuardActive) AccentEmerald else AccentAmber
+                        color = if (tamperGuardActive) semantics.success else semantics.accent
                     )
                 }
 
                 LinearProgressIndicator(
                     progress = { setupCheck.completedCount.toFloat() / setupCheck.totalSteps.toFloat() },
                     modifier = Modifier.fillMaxWidth(),
-                    color = if (setupCheck.allVerified) AccentEmerald else AccentAmber
+                    color = if (setupCheck.allVerified) semantics.success else semantics.accent
                 )
 
                 Text(
@@ -142,6 +165,7 @@ fun OnboardingScreen(
                 ) {
                     OutlinedButton(
                         onClick = onRefreshSetupChecks,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Re-check Status")
@@ -176,7 +200,7 @@ fun OnboardingScreen(
                 accessibilityAccessGranted -> "Verified — Enabled (Connecting...)"
                 else -> "Action Needed — Service Not Enabled"
             },
-            summary = "Monitors blocked apps, Instagram Reels 15/6h cap, browser YouTube URLs, and (after setup) guards Settings against tampering.",
+            summary = "Monitors blocked apps, Instagram Reels 40/6h cap, browser YouTube URLs, and (after setup) guards Settings against tampering.",
             tutorialSteps = listOf(
                 "Tap 'Open Accessibility Settings' below.",
                 "Select 'Downloaded apps' or 'Installed apps' (on Samsung One UI).",
@@ -261,6 +285,7 @@ fun OnboardingScreen(
                             val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                             launchSettingsWithFallbacks(context, listOf(appDetails, fallback))
                         },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Open App Battery Settings")
@@ -285,26 +310,17 @@ fun OnboardingScreen(
             },
             summary = "Blocks adult domains system-wide via DNS-over-TLS without a local VPN slot.",
             tutorialSteps = listOf(
-                "Pick Adult Filter or Family Filter below, then tap 'Copy Hostname'.",
+                "Tap 'Copy Hostname' below to copy the CleanBrowsing Adult Filter DNS.",
                 "Tap 'Open Private DNS Settings' below (if it opens Network/Wireless Settings, tap 'Private DNS' or 'More connection settings' -> 'Private DNS').",
                 "Select 'Private DNS provider hostname', paste '${state.privateDnsFilterMode.host}', and tap Save.",
                 "Return here and tap 'Re-check Status' (or provision Device Owner so Guardian locks it automatically)."
             ),
             extraContent = {
-                Text("Filter Mode", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrivateDnsFilterMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = state.privateDnsFilterMode == mode,
-                            onClick = { onSetPrivateDnsFilterMode(mode) },
-                            label = { Text(mode.label) }
-                        )
-                    }
-                }
+                Text(state.privateDnsFilterMode.label, style = MaterialTheme.typography.labelMedium)
                 Text(
                     text = "Hostname: ${state.privateDnsFilterMode.host}",
                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                    color = AccentAmber
+                    color = semantics.accent
                 )
             },
             actions = {
@@ -324,6 +340,7 @@ fun OnboardingScreen(
                                 Toast.LENGTH_SHORT
                             ).show()
                         },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Copy Hostname")
@@ -349,7 +366,8 @@ fun OnboardingScreen(
 
         // Protection Tier & Device Owner Enforcement Card
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -363,9 +381,9 @@ fun OnboardingScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = if (deviceOwnerStatus.isDeviceOwner) Icons.Default.Lock else Icons.Default.Shield,
+                            imageVector = if (deviceOwnerStatus.isDeviceOwner) GuardianIcons.Lock else GuardianIcons.Shield,
                             contentDescription = null,
-                            tint = if (deviceOwnerStatus.isDeviceOwner) AccentEmerald else AccentAmber
+                            tint = if (deviceOwnerStatus.isDeviceOwner) semantics.success else semantics.accent
                         )
                         Text("Protection Tier", style = MaterialTheme.typography.titleMedium)
                     }
@@ -373,7 +391,7 @@ fun OnboardingScreen(
                         text = if (deviceOwnerStatus.isDeviceOwner) "Device Owner (Locked)" else "Standard (Bypassable)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (deviceOwnerStatus.isDeviceOwner) AccentEmerald else AccentAmber
+                        color = if (deviceOwnerStatus.isDeviceOwner) semantics.success else semantics.accent
                     )
                 }
 
@@ -419,7 +437,7 @@ fun OnboardingScreen(
                     Text(
                         text = "Private DNS result: ${DeviceOwnerPolicy.describePrivateDnsResult(deviceOwnerStatus.lastPrivateDnsResultCode)}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = AccentAmber
+                        color = semantics.accent
                     )
                 }
                 EnforcementRow(
@@ -443,6 +461,7 @@ fun OnboardingScreen(
                 if (!isPaused) {
                     OutlinedButton(
                         onClick = onRequestPauseProtection,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Temporarily Pause Protection (15m — Challenge-gated)")
@@ -452,7 +471,7 @@ fun OnboardingScreen(
                 if (deviceOwnerStatus.isDeviceOwner) {
                     Button(
                         onClick = onRequestReleaseDeviceOwner,
-                        colors = ButtonDefaults.buttonColors(containerColor = DangerCrimson),
+                        colors = ButtonDefaults.buttonColors(containerColor = semantics.danger),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Release Device Owner (Challenge-gated)")
@@ -463,7 +482,8 @@ fun OnboardingScreen(
 
         // Opt-In Production Lockdown Toggles (OFF by default during dev/testing)
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -516,7 +536,8 @@ fun OnboardingScreen(
 
         // ADB Provisioning Commands
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -547,14 +568,15 @@ fun OnboardingScreen(
         // TODO: remove before final release — development & testing fast uninstall card
         if (BuildConfig.DEBUG) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = guardianCardColors(),
+                border = cardBorder,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Developer Testing Only (Remove Before Release)",
                         style = MaterialTheme.typography.titleMedium,
-                        color = AccentAmber
+                        color = semantics.accent
                     )
                     Text(
                         "Clears Device Owner / Device Admin, stops local DNS VPN, disarms Tamper Guard, and launches Android uninstall immediately without challenges.",
@@ -574,7 +596,7 @@ fun OnboardingScreen(
                             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             launchSettingsWithFallbacks(context, listOf(deleteIntent, fallbackIntent))
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = DangerCrimson),
+                        colors = ButtonDefaults.buttonColors(containerColor = semantics.danger),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Fast Uninstall (Skip All Challenges)")
@@ -584,14 +606,15 @@ fun OnboardingScreen(
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     "Pending Real Galaxy S25 FE Verification",
                     style = MaterialTheme.typography.titleMedium,
-                    color = AccentAmber
+                    color = semantics.accent
                 )
                 Text("• Developer Options -> USB Debugging", style = MaterialTheme.typography.bodyMedium)
                 Text("• One UI -> Never auto sleeping apps", style = MaterialTheme.typography.bodyMedium)
@@ -615,10 +638,13 @@ private fun GuidedSetupStepCard(
     extraContent: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit
 ) {
+    val semantics = LocalGuardianColors.current
+    val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
     var tutorialExpanded by rememberSaveable(stepNumber) { mutableStateOf(defaultExpanded) }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = guardianCardColors(),
+        border = cardBorder,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -634,9 +660,9 @@ private fun GuidedSetupStepCard(
                 ) {
                     if (verified) {
                         Icon(
-                            imageVector = Icons.Default.CheckCircle,
+                            imageVector = GuardianIcons.CheckCircle,
                             contentDescription = "Verified",
-                            tint = AccentEmerald
+                            tint = semantics.success
                         )
                     }
                     Text(
@@ -648,14 +674,14 @@ private fun GuidedSetupStepCard(
                     text = if (verified) "Verified" else "Action Needed",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (verified) AccentEmerald else AccentAmber
+                    color = if (verified) semantics.success else semantics.accent
                 )
             }
 
             Text(
                 text = statusDetail,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (verified) AccentEmerald else AccentAmber
+                color = if (verified) semantics.success else semantics.accent
             )
 
             Text(
@@ -666,11 +692,12 @@ private fun GuidedSetupStepCard(
 
             TextButton(
                 onClick = { tutorialExpanded = !tutorialExpanded },
+                colors = ButtonDefaults.textButtonColors(contentColor = semantics.accent),
                 modifier = Modifier.align(Alignment.Start)
             ) {
                 Text(if (tutorialExpanded) "Hide Tutorial" else "Show Tutorial")
                 Icon(
-                    imageVector = if (tutorialExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    imageVector = if (tutorialExpanded) GuardianIcons.ExpandLess else GuardianIcons.ExpandMore,
                     contentDescription = null
                 )
             }
@@ -737,7 +764,7 @@ private fun EnforcementRow(label: String, active: Boolean) {
             text = if (active) "Active" else "Off",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = if (active) AccentEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (active) LocalGuardianColors.current.success else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -750,18 +777,21 @@ private fun AdbCommandCopyRow(context: Context, label: String, command: String) 
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = AccentAmber)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = LocalGuardianColors.current.accent)
             Text(
                 text = command,
                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
             )
         }
-        OutlinedButton(onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText(label, command))
-            Toast.makeText(context, "Copied ADB command", Toast.LENGTH_SHORT).show()
-        }) {
-            Icon(Icons.Default.ContentCopy, contentDescription = "Copy command")
+        OutlinedButton(
+            onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText(label, command))
+                Toast.makeText(context, "Copied ADB command", Toast.LENGTH_SHORT).show()
+            },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = LocalGuardianColors.current.accent)
+        ) {
+            Icon(GuardianIcons.ContentCopy, contentDescription = "Copy command")
         }
     }
 }

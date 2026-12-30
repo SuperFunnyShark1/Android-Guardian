@@ -76,16 +76,18 @@ class DeviceOwnerAndSelfHealTest {
         assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in activePlan.userRestrictionsToClear)
         assertTrue(UserManager.DISALLOW_FACTORY_RESET in activePlan.userRestrictionsToClear)
 
-        // Opt-in Production Lockdown + Family DNS
+        // Adult-only DNS filter and opt-in Production Lockdown (legacy "family" migrates to ADULT)
+        assertEquals(listOf(PrivateDnsFilterMode.ADULT), PrivateDnsFilterMode.entries)
+        assertEquals(PrivateDnsFilterMode.ADULT, PrivateDnsFilterMode.fromId("family"))
         val lockdownPlan = DeviceOwnerPolicy.computeEnforcementPlan(
             sampleState(
-                dnsMode = PrivateDnsFilterMode.FAMILY,
+                dnsMode = PrivateDnsFilterMode.fromId("family"),
                 lockDebugging = true,
                 lockReset = true
             ),
             now
         )
-        assertEquals("family-filter-dns.cleanbrowsing.org", lockdownPlan.privateDnsHost)
+        assertEquals("adult-filter-dns.cleanbrowsing.org", lockdownPlan.privateDnsHost)
         assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in lockdownPlan.userRestrictionsToAdd)
         assertTrue(UserManager.DISALLOW_FACTORY_RESET in lockdownPlan.userRestrictionsToAdd)
 
@@ -307,7 +309,7 @@ class DeviceOwnerAndSelfHealTest {
                 deviceOwnerEnforced = false
             )
         )
-        assertTrue(
+        assertFalse(
             SetupWizardVerifier.isPrivateDnsConfigured(
                 expectedHost = "adult-filter-dns.cleanbrowsing.org",
                 systemMode = "hostname",

@@ -6,7 +6,6 @@ import android.content.Intent
 import android.os.UserManager
 import android.util.Log
 import com.androidguardian.data.GuardianRepository
-import java.util.concurrent.Executors
 
 /**
  * Re-applies Device Owner enforcement and WRITE_SECURE_SETTINGS Accessibility self-heal
@@ -27,10 +26,10 @@ class GuardianBootReceiver : BroadcastReceiver() {
         }
 
         val pendingResult = goAsync()
-        executor.execute {
+        val repo = GuardianRepository.getInstance(appCtx)
+        repo.runBackground {
             try {
-                val repo = GuardianRepository.getInstance(appCtx)
-                val nowSec = System.currentTimeMillis() / 1000L
+                val nowSec = repo.effectiveNowEpochSec()
                 val status = repo.syncDeviceOwnerEnforcement(nowSec)
                 val healResult = AccessibilitySelfHealer.attemptSelfHeal(
                     context = appCtx,
@@ -53,7 +52,6 @@ class GuardianBootReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "GuardianBootReceiver"
-        private val executor = Executors.newSingleThreadExecutor()
         private val HANDLED_ACTIONS = setOf(
             Intent.ACTION_LOCKED_BOOT_COMPLETED,
             Intent.ACTION_BOOT_COMPLETED,

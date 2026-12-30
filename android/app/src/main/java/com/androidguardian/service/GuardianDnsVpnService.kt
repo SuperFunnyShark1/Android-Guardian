@@ -6,8 +6,8 @@ import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.util.LruCache
 import com.androidguardian.data.GuardianRepository
-import uniffi.guardian_bridge.domainMatchesRule
 import uniffi.guardian_bridge.expandBlockedDomains
 import uniffi.guardian_bridge.isYtProxyHost
 import java.io.FileInputStream
@@ -85,6 +85,7 @@ class GuardianDnsVpnService : VpnService() {
         val input = FileInputStream(pfd.fileDescriptor)
         val output = FileOutputStream(pfd.fileDescriptor)
         val buffer = ByteArray(4096)
+        val respBuf = ByteArray(1500)
         val upstreamAddr = runCatching { InetAddress.getByName(UPSTREAM_DNS_IP) }.getOrNull()
 
         while (running.get()) {
@@ -106,7 +107,7 @@ class GuardianDnsVpnService : VpnService() {
             val responseDns = if (blocked) {
                 DnsPacketParser.buildNxdomainDnsPayload(parsed.dnsPayload)
             } else {
-                forwardUpstreamDns(parsed.dnsPayload, upstreamAddr)
+                forwardUpstreamDns(parsed.dnsPayload, upstreamAddr, respBuf)
                     ?: continue
             }
 
@@ -115,7 +116,11 @@ class GuardianDnsVpnService : VpnService() {
         }
     }
 
-    private fun forwardUpstreamDns(queryPayload: ByteArray, upstreamAddr: InetAddress?): ByteArray? {
+    private fun forwardUpstreamDns(
+        queryPayload: ByteArray,
+        upstreamAddr: InetAddress?,
+        respBuf: ByteArray
+    ): ByteArray? {
         val addr = upstreamAddr ?: return null
         return runCatching {
             DatagramSocket().use { socket ->
@@ -123,7 +128,6 @@ class GuardianDnsVpnService : VpnService() {
                 socket.soTimeout = 2_000
                 val req = DatagramPacket(queryPayload, queryPayload.size, addr, 53)
                 socket.send(req)
-                val respBuf = ByteArray(1500)
                 val respPacket = DatagramPacket(respBuf, respBuf.size)
                 socket.receive(respPacket)
                 respBuf.copyOfRange(0, respPacket.length)
@@ -146,22 +150,63 @@ class GuardianDnsVpnService : VpnService() {
         const val ACTION_START = "com.androidguardian.action.START_DNS_VPN"
         const val ACTION_STOP = "com.androidguardian.action.STOP_DNS_VPN"
 
+        private val domainCacheLock = Any()
+        private var cachedRuleKey: Pair<List<String>, Boolean>? = null
+        private var cachedExpandedSet: Set<String> = emptySet()
+        private val hostDecisionCache = LruCache<String, Boolean>(256)
+
+        private fun normalizeHostKey(rawHost: String): String {
+            val trimmed = rawHost.trim().trimEnd('.').lowercase()
+            if (!trimmed.startsWith("www.")) return trimmed
+            val stripped = trimmed.removePrefix("www.")
+            return if (stripped.contains('.')) stripped else trimmed
+        }
+
         fun shouldSinkholeDomain(
             qname: String,
             userDomains: List<String>,
             youtubeGuardEnabled: Boolean
         ): Boolean {
-            val host = qname.trim().trimEnd('.').lowercase()
-            if (host.isEmpty()) return false
+            val host = normalizeHostKey(qname)
+            if (host.isEmpty() || !host.contains('.')) return false
+
+            val ruleKey = userDomains to youtubeGuardEnabled
+            val expandedSet = synchronized(domainCacheLock) {
+                if (cachedRuleKey != ruleKey) {
+                    val expanded = runCatching {
+                        expandBlockedDomains(userDomains, youtubeGuardEnabled)
+                    }.getOrDefault(userDomains)
+                    cachedExpandedSet = expanded.mapNotNullTo(HashSet(expanded.size)) {
+                        normalizeHostKey(it).takeIf { norm -> norm.contains('.') }
+                    }
+                    cachedRuleKey = ruleKey
+                    hostDecisionCache.evictAll()
+                }
+                hostDecisionCache.get(host)?.let { return it }
+                cachedExpandedSet
+            }
+
+            var blocked = false
             if (youtubeGuardEnabled && runCatching { isYtProxyHost(host) }.getOrDefault(false)) {
-                return true
+                blocked = true
+            } else if (expandedSet.isNotEmpty()) {
+                var cur: String? = host
+                while (!cur.isNullOrEmpty()) {
+                    if (cur in expandedSet) {
+                        blocked = true
+                        break
+                    }
+                    val dot = cur.indexOf('.')
+                    cur = if (dot >= 0 && dot + 1 < cur.length) cur.substring(dot + 1) else null
+                }
             }
-            val effective = runCatching {
-                expandBlockedDomains(userDomains, youtubeGuardEnabled)
-            }.getOrDefault(userDomains)
-            return effective.any { rule ->
-                runCatching { domainMatchesRule(host, rule) }.getOrDefault(false)
+
+            synchronized(domainCacheLock) {
+                if (cachedRuleKey == ruleKey) {
+                    hostDecisionCache.put(host, blocked)
+                }
             }
+            return blocked
         }
 
         fun isPrivateDnsActive(context: Context): Boolean =

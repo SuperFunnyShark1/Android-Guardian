@@ -6,6 +6,7 @@ import android.net.VpnService
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
+import com.androidguardian.ui.theme.GuardianIcons
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,9 +47,9 @@ import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
 import com.androidguardian.service.GuardianDnsVpnService
 import com.androidguardian.service.YouTubeBypassScanResult
-import com.androidguardian.ui.theme.AccentAmber
-import com.androidguardian.ui.theme.AccentEmerald
-import com.androidguardian.ui.theme.DangerCrimson
+import com.androidguardian.ui.theme.LocalGuardianColors
+import com.androidguardian.ui.theme.OutlinedGuardianText
+import com.androidguardian.ui.theme.guardianCardColors
 import uniffi.guardian_bridge.BudgetStatusDto
 
 @Composable
@@ -73,6 +73,8 @@ fun YoutubeReelsScreen(
     onManualCheck: (String, String, String) -> Unit
 ) {
     val context = LocalContext.current
+    val semantics = LocalGuardianColors.current
+    val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
     var urlInput by remember { mutableStateOf("") }
     var titleInput by remember { mutableStateOf("") }
     var descInput by remember { mutableStateOf("") }
@@ -97,11 +99,12 @@ fun YoutubeReelsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("YouTube AI & Reels Limits", style = MaterialTheme.typography.headlineSmall)
+        OutlinedGuardianText("YouTube AI & Reels Limits", style = MaterialTheme.typography.headlineSmall)
 
         if (!notificationAccessGranted) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors = guardianCardColors(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f)),
+                border = cardBorder,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -109,11 +112,11 @@ fun YoutubeReelsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = AccentAmber)
+                        Icon(GuardianIcons.Warning, contentDescription = null, tint = semantics.accent)
                         Text(
                             "Notification Access Not Enabled",
                             style = MaterialTheme.typography.titleMedium,
-                            color = AccentAmber
+                            color = semantics.accent
                         )
                     }
                     Text(
@@ -140,7 +143,8 @@ fun YoutubeReelsScreen(
         val ytResetSecs = budgetStatus.resetsAt?.let { it.toLong() - nowEpochSec }?.coerceAtLeast(0L) ?: 0L
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -152,7 +156,7 @@ fun YoutubeReelsScreen(
                     } else {
                         "Disabled"
                     },
-                    color = if (state.youtubeGuardEnabled) AccentEmerald else DangerCrimson,
+                    color = if (state.youtubeGuardEnabled) semantics.success else semantics.danger,
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
@@ -160,7 +164,7 @@ fun YoutubeReelsScreen(
                         if (budgetStatus.blockingActive) " • CAP REACHED" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (budgetStatus.blockingActive) DangerCrimson else MaterialTheme.colorScheme.onSurface
+                    color = if (budgetStatus.blockingActive) semantics.danger else MaterialTheme.colorScheme.onSurface
                 )
                 LinearProgressIndicator(progress = { ytProgress }, modifier = Modifier.fillMaxWidth())
                 Text(
@@ -190,7 +194,7 @@ fun YoutubeReelsScreen(
                                 Text(
                                     text = "Currently Detected (${if (activePlayback.isPlaying) "Playing" else "Paused"})",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = AccentAmber
+                                    color = semantics.accent
                                 )
                                 VerdictPill(
                                     isClassifying = activePlayback.isClassifying,
@@ -227,7 +231,10 @@ fun YoutubeReelsScreen(
                 }
 
                 if (state.youtubeGuardEnabled) {
-                    OutlinedButton(onClick = onRequestDisableYoutubeGuard) {
+                    OutlinedButton(
+                        onClick = onRequestDisableYoutubeGuard,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+                    ) {
                         Text("Disable Guard (Challenge-gated)")
                     }
                 }
@@ -236,7 +243,8 @@ fun YoutubeReelsScreen(
 
         // Six-Layer YouTube Anti-Bypass & Local DNS VPN card
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -246,7 +254,10 @@ fun YoutubeReelsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("YouTube Alternative Anti-Bypass", style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(onClick = onRefreshBypassScan) {
+                    OutlinedButton(
+                        onClick = onRefreshBypassScan,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+                    ) {
                         Text("Re-scan")
                     }
                 }
@@ -260,7 +271,7 @@ fun YoutubeReelsScreen(
                     Text(
                         text = "Clock tampering detected (>300s jump) — budget & cooldown clamped to monotonic clock.",
                         style = MaterialTheme.typography.labelMedium,
-                        color = DangerCrimson
+                        color = semantics.danger
                     )
                 }
 
@@ -268,13 +279,13 @@ fun YoutubeReelsScreen(
                     Text(
                         text = "Local DNS VPN was revoked by OS or another VPN — Accessibility URL proxy blocking escalated.",
                         style = MaterialTheme.typography.labelMedium,
-                        color = DangerCrimson
+                        color = semantics.danger
                     )
                 } else if (privateDnsActiveOnNetwork) {
                     Text(
                         text = "Private DNS (DoT) is active on this network. Local DNS VPN is bypassed by DoT; Accessibility + CleanBrowsing DoT remain active.",
                         style = MaterialTheme.typography.labelMedium,
-                        color = AccentAmber
+                        color = semantics.accent
                     )
                 }
 
@@ -307,13 +318,13 @@ fun YoutubeReelsScreen(
                     Text(
                         text = "0 YouTube alternative/patcher apps detected on device.",
                         style = MaterialTheme.typography.labelMedium,
-                        color = AccentEmerald
+                        color = semantics.success
                     )
                 } else {
                     Text(
                         text = "Detected & Blocked Alternatives (${youtubeBypassScan.detectedEntries.size}):",
                         style = MaterialTheme.typography.labelMedium,
-                        color = DangerCrimson,
+                        color = semantics.danger,
                         fontWeight = FontWeight.SemiBold
                     )
                     youtubeBypassScan.detectedEntries.forEach { app ->
@@ -329,7 +340,7 @@ fun YoutubeReelsScreen(
                     Text(
                         text = "Observe Alerts (Verify before blocking):",
                         style = MaterialTheme.typography.labelMedium,
-                        color = AccentAmber,
+                        color = semantics.accent,
                         fontWeight = FontWeight.SemiBold
                     )
                     youtubeBypassScan.observeAlerts.forEach { alert ->
@@ -347,10 +358,16 @@ fun YoutubeReelsScreen(
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { onAllowBypassPackage(alert.packageName) }) {
+                                OutlinedButton(
+                                    onClick = { onAllowBypassPackage(alert.packageName) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+                                ) {
                                     Text("Allow")
                                 }
-                                OutlinedButton(onClick = { onBlockBypassPackage(alert.packageName) }) {
+                                OutlinedButton(
+                                    onClick = { onBlockBypassPackage(alert.packageName) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.danger)
+                                ) {
                                     Text("Block")
                                 }
                             }
@@ -360,11 +377,12 @@ fun YoutubeReelsScreen(
             }
         }
 
-        // Fixed Instagram Reels Limit card (hardcoded 15 / 6h)
+        // Fixed Instagram Reels Limit card (hardcoded 40 / 6h)
         val reelsStatus = state.reelsStatusAt(nowEpochSec)
         val reelsProgress = (reelsStatus.used.toFloat() / GuardianStateStore.REELS_HARD_LIMIT.toFloat()).coerceIn(0f, 1f)
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -378,12 +396,12 @@ fun YoutubeReelsScreen(
                         "${reelsStatus.used} / ${reelsStatus.limit} Reels (6h window)",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (reelsStatus.limitReached) DangerCrimson else AccentEmerald
+                        color = if (reelsStatus.limitReached) semantics.danger else semantics.success
                     )
                     Text(
                         if (reelsStatus.limitReached) "LIMIT REACHED" else "Active",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (reelsStatus.limitReached) DangerCrimson else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (reelsStatus.limitReached) semantics.danger else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 LinearProgressIndicator(progress = { reelsProgress }, modifier = Modifier.fillMaxWidth())
@@ -395,7 +413,7 @@ fun YoutubeReelsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Hard limit (15 every 6 hours) — cannot be adjusted.",
+                    text = "Hard limit (${GuardianStateStore.REELS_HARD_LIMIT} every 6 hours) — cannot be adjusted.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -404,7 +422,8 @@ fun YoutubeReelsScreen(
 
         // Detected Video History card
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -418,7 +437,7 @@ fun YoutubeReelsScreen(
                 } else {
                     val entries = evalLog.take(25)
                     entries.forEachIndexed { idx, entry ->
-                        val statusColor = if (entry.block) DangerCrimson else AccentEmerald
+                        val statusColor = if (entry.block) semantics.danger else semantics.success
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -476,7 +495,8 @@ fun YoutubeReelsScreen(
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            colors = guardianCardColors(),
+            border = cardBorder,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

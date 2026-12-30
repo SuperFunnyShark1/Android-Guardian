@@ -23,12 +23,9 @@ data class FetchedVideoMeta(
  * Primary: /youtubei/v1/player; Fallback: /oembed.
  */
 class InnerTubeClient(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = sharedHttpClient
 ) {
-    private val ioDispatcher = Dispatchers.Default.limitedParallelism(2)
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(2)
 
     suspend fun fetchMetadata(videoId: String): Result<FetchedVideoMeta> = withContext(ioDispatcher) {
         fetchFromPlayer(videoId).recoverCatching { fetchFromOembed(videoId).getOrThrow() }
@@ -86,6 +83,13 @@ class InnerTubeClient(
     }
 
     companion object {
+        val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+        }
+
         fun parsePlayerJson(fallbackVideoId: String, rawJson: String): FetchedVideoMeta {
             val root = JSONObject(rawJson)
             val details = root.getJSONObject("videoDetails")

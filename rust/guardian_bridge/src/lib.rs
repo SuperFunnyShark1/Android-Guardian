@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use guardian_core::catguard::{
     ClassificationInput, RuleSet, StubVideoClassifier, VideoClassifier, VideoMetadata,
@@ -65,6 +65,35 @@ fn challenge_signing_key() -> &'static [u8; 32] {
     KEY.get_or_init(|| generate_key().expect("OS CSPRNG must succeed for signing key"))
 }
 
+fn embedded_quote_bank() -> &'static QuoteBank {
+    static BANK: OnceLock<QuoteBank> = OnceLock::new();
+    BANK.get_or_init(QuoteBank::embedded)
+}
+
+fn cached_catguard_classifier(
+    rules_toml: &str,
+) -> Result<Arc<StubVideoClassifier>, GuardianBridgeError> {
+    static CACHE: OnceLock<Mutex<Option<(String, Arc<StubVideoClassifier>)>>> = OnceLock::new();
+    let mutex = CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = mutex
+            .lock()
+            .map_err(|_| err_internal("catguard classifier cache lock poisoned"))?;
+        if let Some((cached_toml, classifier)) = guard.as_ref() {
+            if cached_toml == rules_toml {
+                return Ok(Arc::clone(classifier));
+            }
+        }
+    }
+    let rules = RuleSet::from_str_toml(rules_toml).map_err(err_invalid)?;
+    let classifier = Arc::new(StubVideoClassifier::new(rules));
+    let mut guard = mutex
+        .lock()
+        .map_err(|_| err_internal("catguard classifier cache lock poisoned"))?;
+    *guard = Some((rules_toml.to_string(), Arc::clone(&classifier)));
+    Ok(classifier)
+}
+
 fn challenge_manager() -> &'static Mutex<QuoteChallengeManager> {
     static MANAGER: OnceLock<Mutex<QuoteChallengeManager>> = OnceLock::new();
     MANAGER.get_or_init(|| {
@@ -101,7 +130,10 @@ pub fn domain_matches_rule(candidate: String, blocked_domain: String) -> bool {
     let Ok(rule) = normalize_domain(&blocked_domain) else {
         return false;
     };
-    cand == rule || cand.ends_with(&format!(".{rule}"))
+    cand == rule
+        || (cand.len() > rule.len()
+            && cand.ends_with(&rule)
+            && cand.as_bytes()[cand.len() - rule.len() - 1] == b'.')
 }
 
 #[uniffi::export]
@@ -320,7 +352,7 @@ pub fn challenge_inactivity_timeout_secs() -> u64 {
 
 #[uniffi::export]
 pub fn challenge_bank_quote_count() -> u32 {
-    QuoteBank::embedded().quotes.len() as u32
+    embedded_quote_bank().quotes.len() as u32
 }
 
 #[uniffi::export]
@@ -330,7 +362,7 @@ pub fn qotd_quote_json(
     day: u32,
     offset: i32,
 ) -> Result<String, GuardianBridgeError> {
-    let bank = QuoteBank::embedded();
+    let bank = embedded_quote_bank();
     let day_num = days_from_civil(year as i64, month, day);
     let idx = select_quote_of_the_day_index(bank.quotes.len(), day_num, offset as isize)
         .ok_or_else(|| err_state("quote bank is empty"))?;
@@ -522,8 +554,7 @@ pub fn catguard_classify_video(
     translated_description: Option<String>,
     decision_threshold: f32,
 ) -> Result<CatGuardVerdictDto, GuardianBridgeError> {
-    let rules = RuleSet::from_str_toml(&rules_toml).map_err(err_invalid)?;
-    let classifier = StubVideoClassifier::new(rules);
+    let classifier = cached_catguard_classifier(&rules_toml)?;
     let input = ClassificationInput {
         metadata: VideoMetadata {
             video_id,

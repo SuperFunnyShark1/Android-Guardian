@@ -89,11 +89,17 @@ pub fn url_matches_path_rule(candidate_url: &str, rule: &str) -> bool {
     let Some((cand_host, cand_path)) = canonical_url.split_once('/') else {
         return false;
     };
-    let host_matches = cand_host == rule_host || cand_host.ends_with(&format!(".{rule_host}"));
+    let host_matches = cand_host == rule_host
+        || (cand_host.len() > rule_host.len()
+            && cand_host.ends_with(rule_host)
+            && cand_host.as_bytes()[cand_host.len() - rule_host.len() - 1] == b'.');
     if !host_matches {
         return false;
     }
-    cand_path == rule_path || cand_path.starts_with(&format!("{rule_path}/"))
+    cand_path == rule_path
+        || (cand_path.len() > rule_path.len()
+            && cand_path.starts_with(rule_path)
+            && cand_path.as_bytes()[rule_path.len()] == b'/')
 }
 
 #[cfg(test)]

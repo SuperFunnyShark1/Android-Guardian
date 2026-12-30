@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.androidguardian.data.GuardianRepository
-import java.util.concurrent.Executors
 
 /**
  * Invalidates the YouTube alternative scan cache and re-applies Device Owner suspension
@@ -18,9 +17,9 @@ class PackageChangeReceiver : BroadcastReceiver() {
         val pkg = intent.data?.schemeSpecificPart
         val appCtx = context.applicationContext
         val pendingResult = goAsync()
-        executor.execute {
+        val repo = GuardianRepository.getInstance(appCtx)
+        repo.runBackground {
             try {
-                val repo = GuardianRepository.getInstance(appCtx)
                 val scan = repo.refreshYoutubeBypassScan()
                 repo.syncDeviceOwnerEnforcement()
                 Log.i(TAG, "Processed $action for $pkg (autoBlocked=${scan.autoBlockedPackages.size})")
@@ -34,6 +33,5 @@ class PackageChangeReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "PackageChangeReceiver"
-        private val executor = Executors.newSingleThreadExecutor()
     }
 }

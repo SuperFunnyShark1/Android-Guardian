@@ -132,6 +132,7 @@ struct CompiledPhrase {
 struct CompiledFuzzyWord {
     raw: String,
     normalized: String,
+    char_len: usize,
     max_distance: usize,
 }
 
@@ -139,6 +140,7 @@ struct CompiledFuzzyWord {
 struct CompiledSoftBoost {
     raw: String,
     normalized: String,
+    char_len: usize,
     tokens: Vec<String>,
     boost: f32,
     fuzzy: bool,
@@ -237,9 +239,11 @@ impl RuleSet {
                         FuzzyWordEntry::Simple(_) => defaults.max_distance_for(&norm),
                         FuzzyWordEntry::Detailed { max_distance, .. } => *max_distance,
                     };
+                    let char_len = norm.chars().count();
                     Some(CompiledFuzzyWord {
                         raw: entry.term().to_string(),
                         normalized: norm,
+                        char_len,
                         max_distance,
                     })
                 }
@@ -261,9 +265,11 @@ impl RuleSet {
                     } else {
                         0
                     };
+                    let char_len = norm.chars().count();
                     Some(CompiledSoftBoost {
                         raw: r.term,
                         normalized: norm,
+                        char_len,
                         tokens,
                         boost: r.boost,
                         fuzzy: r.fuzzy,
@@ -333,6 +339,7 @@ impl RuleSet {
             return None;
         }
         let tokens: Vec<&str> = normalized.split_whitespace().collect();
+        let token_char_lens: Vec<usize> = tokens.iter().map(|t| t.chars().count()).collect();
 
         // 1. Multi-word phrases: exact normalized substring OR loose token-window fuzzy match.
         for phrase in &self.tier1_phrases {
@@ -346,7 +353,7 @@ impl RuleSet {
                 });
             }
             if let Some(window) =
-                match_phrase_fuzzy(&tokens, &phrase.tokens, &self.fuzzy_defaults)
+                match_phrase_fuzzy(&tokens, &token_char_lens, &phrase.tokens, &self.fuzzy_defaults)
             {
                 return Some(AllowlistMatch {
                     kind: "phrase_fuzzy",
@@ -371,8 +378,8 @@ impl RuleSet {
 
         // 3. Single words with length-scaled Damerau-Levenshtein distance.
         for rule in &self.tier1_fuzzy_words {
-            for &tok in &tokens {
-                if rule.max_distance == 0 {
+            if rule.max_distance == 0 {
+                for &tok in &tokens {
                     if tok == rule.normalized {
                         return Some(AllowlistMatch {
                             kind: "word_exact",
@@ -380,12 +387,18 @@ impl RuleSet {
                             matched_text: tok.to_string(),
                         });
                     }
-                } else if damerau_levenshtein(tok, &rule.normalized) <= rule.max_distance {
-                    return Some(AllowlistMatch {
-                        kind: "word_fuzzy",
-                        rule: rule.raw.clone(),
-                        matched_text: tok.to_string(),
-                    });
+                }
+            } else {
+                for (&tok, &tok_len) in tokens.iter().zip(token_char_lens.iter()) {
+                    if tok_len.abs_diff(rule.char_len) <= rule.max_distance
+                        && damerau_levenshtein(tok, &rule.normalized) <= rule.max_distance
+                    {
+                        return Some(AllowlistMatch {
+                            kind: "word_fuzzy",
+                            rule: rule.raw.clone(),
+                            matched_text: tok.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -401,6 +414,7 @@ impl RuleSet {
             return (0.0, Vec::new());
         }
         let tokens: Vec<&str> = normalized.split_whitespace().collect();
+        let token_char_lens: Vec<usize> = tokens.iter().map(|t| t.chars().count()).collect();
 
         let mut total = 0.0_f32;
         let mut matched = Vec::new();
@@ -410,14 +424,23 @@ impl RuleSet {
                 contains_phrase_exact(&tokens, &rule.tokens)
                     || normalized.contains(&rule.normalized)
                     || (rule.fuzzy
-                        && match_phrase_fuzzy(&tokens, &rule.tokens, &self.fuzzy_defaults)
-                            .is_some())
+                        && match_phrase_fuzzy(
+                            &tokens,
+                            &token_char_lens,
+                            &rule.tokens,
+                            &self.fuzzy_defaults,
+                        )
+                        .is_some())
             } else if !rule.fuzzy || rule.max_distance == 0 {
                 tokens.iter().any(|&t| t == rule.normalized)
             } else {
                 tokens
                     .iter()
-                    .any(|&t| damerau_levenshtein(t, &rule.normalized) <= rule.max_distance)
+                    .zip(token_char_lens.iter())
+                    .any(|(&t, &t_len)| {
+                        t_len.abs_diff(rule.char_len) <= rule.max_distance
+                            && damerau_levenshtein(t, &rule.normalized) <= rule.max_distance
+                    })
             };
 
             if hit {
@@ -472,21 +495,28 @@ fn contains_phrase_exact(tokens: &[&str], phrase_tokens: &[String]) -> bool {
 
 fn match_phrase_fuzzy(
     tokens: &[&str],
+    token_char_lens: &[usize],
     phrase_tokens: &[String],
     defaults: &FuzzyDefaults,
 ) -> Option<String> {
     if phrase_tokens.is_empty() || phrase_tokens.len() > tokens.len() {
         return None;
     }
-    for window in tokens.windows(phrase_tokens.len()) {
-        let all_match = window.iter().zip(phrase_tokens.iter()).all(|(&tok, pat)| {
-            let max_d = defaults.max_distance_for(pat);
-            if max_d == 0 {
-                tok == pat
-            } else {
-                damerau_levenshtein(tok, pat) <= max_d
-            }
-        });
+    for (win_idx, window) in tokens.windows(phrase_tokens.len()).enumerate() {
+        let len_window = &token_char_lens[win_idx..win_idx + phrase_tokens.len()];
+        let all_match = window
+            .iter()
+            .zip(len_window.iter())
+            .zip(phrase_tokens.iter())
+            .all(|((&tok, &tok_len), pat)| {
+                let pat_len = pat.chars().count();
+                let max_d = defaults.max_distance_for(pat);
+                if max_d == 0 {
+                    tok == pat
+                } else {
+                    tok_len.abs_diff(pat_len) <= max_d && damerau_levenshtein(tok, pat) <= max_d
+                }
+            });
         if all_match {
             return Some(window.join(" "));
         }

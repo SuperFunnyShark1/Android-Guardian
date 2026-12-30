@@ -201,9 +201,27 @@ fn split_host_and_rest(raw_url: &str) -> Option<(String, &str)> {
     Some((host, rest))
 }
 
+#[inline]
+fn host_matches_lowercase_domain(host: &str, lower_domain: &str) -> bool {
+    !lower_domain.is_empty()
+        && (host == lower_domain
+            || (host.len() > lower_domain.len()
+                && host.ends_with(lower_domain)
+                && host.as_bytes()[host.len() - lower_domain.len() - 1] == b'.'))
+}
+
+#[allow(dead_code)]
 fn host_matches_domain_or_subdomain(host: &str, domain: &str) -> bool {
-    let d = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    !d.is_empty() && (host == d || host.ends_with(&format!(".{d}")))
+    let trimmed = domain.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.bytes().all(|b| !b.is_ascii_uppercase()) {
+        host_matches_lowercase_domain(host, trimmed)
+    } else {
+        let d = trimmed.to_ascii_lowercase();
+        host_matches_lowercase_domain(host, &d)
+    }
 }
 
 /// Returns `true` when `host` is a known or heuristic YouTube proxy front-end,
@@ -216,13 +234,13 @@ pub fn is_youtube_proxy_host(host: &str) -> bool {
     }
     if PROXY_SAFE_EXCLUDED_HOSTS
         .iter()
-        .any(|safe| host_matches_domain_or_subdomain(clean, safe))
+        .any(|safe| host_matches_lowercase_domain(clean, safe))
     {
         return false;
     }
     if YOUTUBE_PROXY_DOMAINS
         .iter()
-        .any(|proxy| host_matches_domain_or_subdomain(clean, proxy))
+        .any(|proxy| host_matches_lowercase_domain(clean, proxy))
     {
         return true;
     }
@@ -902,6 +920,17 @@ mod tests {
         // Available again after 4 days
         let after_4d = now + DEFAULT_YT_OVERRIDE_COOLDOWN_SECS;
         assert!(b.status_at(after_4d).override_available);
+    }
+
+    #[test]
+    fn host_matches_lowercase_domain_checks_dot_boundaries() {
+        assert!(host_matches_lowercase_domain("yewtu.be", "yewtu.be"));
+        assert!(host_matches_lowercase_domain("sub.yewtu.be", "yewtu.be"));
+        assert!(!host_matches_lowercase_domain("notyewtu.be", "yewtu.be"));
+        assert!(!host_matches_lowercase_domain("yewtu.be", ""));
+        assert!(is_youtube_proxy_host("sub.yewtu.be"));
+        assert!(is_youtube_proxy_host("sub.savefrom.net"));
+        assert!(!is_youtube_proxy_host("notsavefrom.net"));
     }
 }
 

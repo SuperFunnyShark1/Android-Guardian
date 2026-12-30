@@ -14,18 +14,22 @@ import com.androidguardian.data.EvalLogEntry
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.LoadedArtwork
-import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.DeviceOwnerStatus
 import com.androidguardian.service.GuardianDnsVpnService
+import com.androidguardian.service.InstagramContentBlocker
 import com.androidguardian.service.SetupStepCheck
 import com.androidguardian.service.SetupWizardVerifier
 import com.androidguardian.service.YouTubeBypassScanResult
+import com.androidguardian.ui.theme.AppThemePreference
 import com.androidguardian.youtube.FetchedVideoMeta
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.guardian_bridge.BudgetStatusDto
@@ -112,6 +116,11 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     private val _challengeArtwork = MutableStateFlow<LoadedArtwork?>(null)
     val challengeArtwork: StateFlow<LoadedArtwork?> = _challengeArtwork.asStateFlow()
 
+    private var qotdArtworkJob: Job? = null
+    private var challengeArtworkJob: Job? = null
+    private var lastBudgetJson: String? = null
+    private var cachedBudgetStatus: BudgetStatusDto? = null
+
     private val quoteExplanations: Map<String, String> by lazy {
         runCatching {
             val raw = getApplication<Application>().assets.open("quote_explanations.json")
@@ -157,7 +166,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.notificationListenerConnected.collect { refreshSetupCheck() }
         }
-        loadQuoteOfTheDay(0)
+        loadQuoteOfTheDay(0, loadArtwork = false)
     }
 
     private val _challenge = MutableStateFlow<ActiveChallengeState?>(null)
@@ -204,8 +213,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         GuardianDnsVpnService.isPrivateDnsActive(getApplication())
 
     fun refreshYoutubeBypassScan() {
-        repository.refreshYoutubeBypassScan()
-        repository.syncDeviceOwnerEnforcementAsync()
+        repository.refreshYoutubeBypassScanAsync(syncDeviceOwnerAfter = true)
+    }
+
+    fun setThemePreference(preference: AppThemePreference) {
+        repository.mutateState { it.copy(themePreference = preference) }
+    }
+
+    fun setThemeEffectsSoundEnabled(enabled: Boolean) {
+        repository.mutateState { it.copy(themeEffectsSoundEnabled = enabled) }
     }
 
     fun allowBypassPackage(packageName: String) {
@@ -230,14 +246,14 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun stepQotdOffset(delta: Int) {
-        loadQuoteOfTheDay(_qotdOffset.value + delta)
+        loadQuoteOfTheDay(_qotdOffset.value + delta, loadArtwork = true)
     }
 
     fun resetQotdToToday() {
-        loadQuoteOfTheDay(0)
+        loadQuoteOfTheDay(0, loadArtwork = true)
     }
 
-    fun loadQuoteOfTheDay(offset: Int) {
+    fun loadQuoteOfTheDay(offset: Int, loadArtwork: Boolean = true) {
         _qotdOffset.value = offset
         val today = LocalDate.now()
         val displayDate = today.plusDays(offset.toLong())
@@ -275,11 +291,61 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 audioFile = q.optString("audio_file").takeIf { it.isNotBlank() }
             )
             _qotdState.value = loaded
-            _qotdArtwork.value = repository.artworkGallery.getOrLoad(
-                sessionId = "qotd:${loaded.dayNum}",
-                quoteIndex = 0,
-                categorySlug = loaded.categorySlug
-            )
+            if (loadArtwork) {
+                loadQotdArtworkAsync(
+                    dayNum = loaded.dayNum,
+                    categorySlug = loaded.categorySlug
+                )
+            }
+        }
+    }
+
+    fun ensureQotdArtworkLoaded() {
+        val loaded = _qotdState.value ?: return
+        val cur = _qotdArtwork.value
+        if (cur == null || cur.bitmap.isRecycled) {
+            loadQotdArtworkAsync(loaded.dayNum, loaded.categorySlug)
+        }
+    }
+
+    fun ensureChallengeArtworkLoaded() {
+        val active = _challenge.value ?: return
+        val cur = _challengeArtwork.value
+        if (cur == null || cur.bitmap.isRecycled) {
+            loadChallengeArtworkAsync(active.sessionId, active.currentQuoteIndex, active.quoteCategorySlug)
+        }
+    }
+
+    private fun loadQotdArtworkAsync(dayNum: Long, categorySlug: String) {
+        qotdArtworkJob?.cancel()
+        qotdArtworkJob = viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                repository.artworkGallery.getOrLoad(
+                    sessionId = "qotd:$dayNum",
+                    quoteIndex = 0,
+                    categorySlug = categorySlug
+                )
+            }
+            if (_qotdState.value?.dayNum == dayNum) {
+                _qotdArtwork.value = loaded
+            }
+        }
+    }
+
+    private fun loadChallengeArtworkAsync(sessionId: String, quoteIndex: Int, categorySlug: String) {
+        challengeArtworkJob?.cancel()
+        challengeArtworkJob = viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                repository.artworkGallery.getOrLoad(
+                    sessionId = sessionId,
+                    quoteIndex = quoteIndex,
+                    categorySlug = categorySlug
+                )
+            }
+            val current = _challenge.value
+            if (current?.sessionId == sessionId && current.currentQuoteIndex == quoteIndex) {
+                _challengeArtwork.value = loaded
+            }
         }
     }
 
@@ -307,8 +373,21 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         return ok
     }
 
-    fun budgetStatusAt(nowEpochSec: Long): BudgetStatusDto =
-        ytBudgetStatus(state.value.youtubeBudgetJson, nowEpochSec.toULong())
+    fun budgetStatusAt(nowEpochSec: Long): BudgetStatusDto {
+        val currentJson = state.value.youtubeBudgetJson
+        val cached = cachedBudgetStatus
+        if (cached != null && currentJson == lastBudgetJson) {
+            val resetPassed = cached.resetsAt?.let { nowEpochSec >= it.toLong() } == true
+            val overridePassed = cached.overrideAvailableAt?.let { nowEpochSec >= it.toLong() } == true
+            if (!resetPassed && !overridePassed) {
+                return cached
+            }
+        }
+        val fresh = ytBudgetStatus(currentJson, nowEpochSec.toULong())
+        lastBudgetJson = currentJson
+        cachedBudgetStatus = fresh
+        return fresh
+    }
 
     fun refreshFromDisk() {
         repository.refreshFromDisk()
@@ -324,12 +403,6 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun syncDeviceOwnerEnforcementAsync() {
         repository.syncDeviceOwnerEnforcementAsync(nowEpochSec())
-    }
-
-    fun setPrivateDnsFilterMode(mode: PrivateDnsFilterMode) {
-        repository.mutateState { it.copy(privateDnsFilterMode = mode) }
-        refreshServicePermissions()
-        _bannerMessage.value = "Private DNS set to ${mode.label} (${mode.host})."
     }
 
     fun activateTamperGuardIfVerified(): Boolean {
@@ -382,6 +455,10 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun trimMemory() {
+        qotdArtworkJob?.cancel()
+        challengeArtworkJob?.cancel()
+        _qotdArtwork.value = null
+        _challengeArtwork.value = null
         repository.trimMemory()
     }
 
@@ -434,6 +511,40 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             .onFailure { _bannerMessage.value = "Invalid URL path: ${it.message}" }
+    }
+
+    fun addInstagramBlockedKeyword(raw: String) {
+        val norm = InstagramContentBlocker.normalizeKeyword(raw)
+        if (norm == null) {
+            _bannerMessage.value = "Enter a valid search word or phrase (at least 2 letters/digits)."
+            return
+        }
+        val cur = state.value
+        if (cur.instagramBlockedKeywords.none { it.equals(norm, ignoreCase = true) }) {
+            repository.mutateState {
+                it.copy(instagramBlockedKeywords = (it.instagramBlockedKeywords + norm).distinct())
+            }
+            _bannerMessage.value = "Blocked Instagram word: $norm (5 quotes to remove)"
+        } else {
+            _bannerMessage.value = "Already blocked on Instagram: $norm"
+        }
+    }
+
+    fun addInstagramBlockedProfile(raw: String) {
+        val norm = InstagramContentBlocker.normalizeProfileHandle(raw)
+        if (norm == null) {
+            _bannerMessage.value = "Enter a valid Instagram username or @handle."
+            return
+        }
+        val cur = state.value
+        if (cur.instagramBlockedProfiles.none { it.equals(norm, ignoreCase = true) }) {
+            repository.mutateState {
+                it.copy(instagramBlockedProfiles = (it.instagramBlockedProfiles + norm).distinct())
+            }
+            _bannerMessage.value = "Blocked Instagram profile: @$norm (5 quotes to remove)"
+        } else {
+            _bannerMessage.value = "Already blocked on Instagram: @$norm"
+        }
     }
 
     fun activateYoutubeOverride(urlOrId: String) {
@@ -505,12 +616,17 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startChallenge(actionKind: String, targetValue: String, label: String) {
+        val rustActionKind = when (actionKind) {
+            "remove_instagram_keyword" -> "remove_keyword"
+            "remove_instagram_profile" -> "remove_domain"
+            else -> actionKind
+        }
         runCatching {
-            challengeStartSessionJson(actionKind, targetValue, nowEpochSec().toULong())
+            challengeStartSessionJson(rustActionKind, targetValue, nowEpochSec().toULong())
         }.onSuccess { rawJson ->
             val parsed = parseSessionView(rawJson, actionKind, targetValue, label)
             _challenge.value = parsed
-            _challengeArtwork.value = repository.artworkGallery.getOrLoad(
+            loadChallengeArtworkAsync(
                 sessionId = parsed.sessionId,
                 quoteIndex = parsed.currentQuoteIndex,
                 categorySlug = parsed.quoteCategorySlug
@@ -593,6 +709,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelChallenge() {
+        challengeArtworkJob?.cancel()
         _challenge.value = null
         _challengeArtwork.value = null
     }
@@ -600,6 +717,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     fun checkChallengeExpiry() {
         val active = _challenge.value ?: return
         if (nowEpochSec() >= active.expiresAtEpochSec) {
+            challengeArtworkJob?.cancel()
             _challenge.value = null
             _challengeArtwork.value = null
             _bannerMessage.value = "Challenge expired after 5 minutes of inactivity."
@@ -614,6 +732,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             when (obj.optString("status")) {
                 "completed" -> {
                     applyUnlockedAction(active.actionKind, active.targetValue)
+                    challengeArtworkJob?.cancel()
                     _challenge.value = null
                     _challengeArtwork.value = null
                     _bannerMessage.value = "Challenge completed: ${active.actionLabel}"
@@ -628,7 +747,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                         lastWordDiffJson = active.lastWordDiffJson
                     )
                     _challenge.value = next
-                    _challengeArtwork.value = repository.artworkGallery.getOrLoad(
+                    loadChallengeArtworkAsync(
                         sessionId = next.sessionId,
                         quoteIndex = next.currentQuoteIndex,
                         categorySlug = next.quoteCategorySlug
@@ -662,6 +781,26 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 val norm = targetValue.trim().lowercase()
                 repository.mutateState {
                     it.copy(blockedPackages = it.blockedPackages.filterNot { p -> p.equals(norm, ignoreCase = true) })
+                }
+            }
+            "remove_instagram_keyword" -> {
+                val norm = targetValue.trim().lowercase()
+                repository.mutateState {
+                    it.copy(
+                        instagramBlockedKeywords = it.instagramBlockedKeywords.filterNot { w ->
+                            w.equals(norm, ignoreCase = true)
+                        }
+                    )
+                }
+            }
+            "remove_instagram_profile" -> {
+                val norm = targetValue.trim().lowercase()
+                repository.mutateState {
+                    it.copy(
+                        instagramBlockedProfiles = it.instagramBlockedProfiles.filterNot { p ->
+                            p.equals(norm, ignoreCase = true)
+                        }
+                    )
                 }
             }
             "disable_youtube_guard" -> {

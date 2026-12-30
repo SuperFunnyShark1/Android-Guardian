@@ -21,9 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import com.androidguardian.ui.theme.GuardianIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -63,8 +61,6 @@ import com.androidguardian.challenge.ClozeChallengeHelper
 import com.androidguardian.challenge.StepGateManager
 import com.androidguardian.data.LoadedArtwork
 import com.androidguardian.ui.ActiveChallengeState
-import com.androidguardian.ui.theme.AccentAmber
-import com.androidguardian.ui.theme.AccentEmerald
 import com.androidguardian.ui.theme.ChBorder
 import com.androidguardian.ui.theme.ChBorderStrong
 import com.androidguardian.ui.theme.ChBtnFill
@@ -74,6 +70,7 @@ import com.androidguardian.ui.theme.ChMuted
 import com.androidguardian.ui.theme.ChSurface
 import com.androidguardian.ui.theme.ChSurfaceDeep
 import com.androidguardian.ui.theme.ChText
+import com.androidguardian.ui.theme.LocalGuardianColors
 import com.androidguardian.ui.theme.QuoteAttributionStyle
 import com.androidguardian.ui.theme.QuoteInputStyle
 import com.androidguardian.ui.theme.QuotePassageStyle
@@ -108,6 +105,7 @@ fun ChallengeRunnerScreen(
     onIssueStubProof: () -> String = { "" }
 ) {
     val context = LocalContext.current
+    val semantics = LocalGuardianColors.current
     var typedInput by remember(challenge?.sessionId, challenge?.currentQuoteIndex, challenge?.currentStepName, challenge?.currentSegmentIndex) {
         mutableStateOf("")
     }
@@ -143,11 +141,12 @@ fun ChallengeRunnerScreen(
         }
     }
 
-    val player = remember {
-        ExoPlayer.Builder(context).build()
-    }
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
     DisposableEffect(Unit) {
-        onDispose { player.release() }
+        onDispose {
+            player?.release()
+            player = null
+        }
     }
 
     Column(
@@ -280,7 +279,7 @@ fun ChallengeRunnerScreen(
                     color = ChEmber
                 )
                 Icon(
-                    imageVector = if (showExplanation) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    imageVector = if (showExplanation) GuardianIcons.ExpandLess else GuardianIcons.ExpandMore,
                     contentDescription = null,
                     tint = ChEmber
                 )
@@ -316,9 +315,12 @@ fun ChallengeRunnerScreen(
             OutlinedButton(
                 onClick = {
                     if (audioAvailable && normalizedAudioPath != null) {
-                        player.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///$normalizedAudioPath")))
-                        player.prepare()
-                        player.play()
+                        val activePlayer = player ?: ExoPlayer.Builder(context).build().also {
+                            player = it
+                        }
+                        activePlayer.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///$normalizedAudioPath")))
+                        activePlayer.prepare()
+                        activePlayer.play()
                     }
                 },
                 enabled = audioAvailable
@@ -438,7 +440,7 @@ fun ChallengeRunnerScreen(
                                 Text("Check Cloze Recall")
                             }
                             clozeFeedback?.let { msg ->
-                                Text(msg, style = MaterialTheme.typography.bodySmall, color = AccentEmerald)
+                                Text(msg, style = MaterialTheme.typography.bodySmall, color = semantics.success)
                             }
                         }
                     }
@@ -472,7 +474,7 @@ fun ChallengeRunnerScreen(
         challenge.lastWordDiffJson?.let { raw ->
             val arr = runCatching { JSONArray(raw) }.getOrNull()
             if (arr != null && arr.length() > 0) {
-                Text("Word Match Feedback:", style = MaterialTheme.typography.labelMedium, color = AccentEmerald)
+                Text("Word Match Feedback:", style = MaterialTheme.typography.labelMedium, color = semantics.success)
                 val summary = (0 until minOf(arr.length(), 18)).joinToString(" ") { i ->
                     val item = arr.optJSONObject(i)
                     val word = item?.optString("expected").orEmpty()
@@ -503,7 +505,7 @@ fun ChallengeRunnerScreen(
                 Text(
                     stepGateState.statusMessage,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (stepGateState.goalReached) AccentEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (stepGateState.goalReached) semantics.success else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
@@ -565,7 +567,7 @@ fun ChallengeRunnerScreen(
                     }
                 }
                 proofFeedback?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = AccentAmber)
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = semantics.accent)
                 }
             }
         }
