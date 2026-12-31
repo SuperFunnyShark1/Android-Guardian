@@ -125,19 +125,57 @@ function Invoke-AdbRaw {
     }
 }
 
-function Get-DeviceAccounts {
+function Get-ActiveDeviceAccounts {
     param([string]$Serial)
     $res = Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "dumpsys", "account")
+    $lines = $res.Output -split "`r?`n"
+
+    # 1. Build account-type -> owning package map from RegisteredServicesCache
+    $typeToPkg = @{}
+    foreach ($line in $lines) {
+        if ($line -match "AuthenticatorDescription \{type=([^}]+)\}.*ComponentInfo\{([^/]+)/") {
+            $accType = $Matches[1].Trim()
+            $ownerPkg = $Matches[2].Trim()
+            if (-not $typeToPkg.ContainsKey($accType)) {
+                $typeToPkg[$accType] = $ownerPkg
+            }
+        }
+    }
+
+    # 2. Parse ONLY the active "Accounts: N" block(s), ignoring history/visibility dumps
     $accounts = @()
     $seen = @{}
-    foreach ($line in ($res.Output -split "`r?`n")) {
-        if ($line -match "Account \{name=([^,]+),\s*type=([^}]+)\}") {
-            $name = $Matches[1].Trim()
-            $type = $Matches[2].Trim()
-            $key = "$type|$name"
-            if (-not $seen.ContainsKey($key)) {
-                $seen[$key] = $true
-                $accounts += [PSCustomObject]@{ Name = $name; Type = $type }
+    $currentUserId = 0
+    $readingAccountsBlock = $false
+
+    foreach ($line in $lines) {
+        if ($line -match "^User UserInfo\{(\d+):") {
+            $currentUserId = [int]$Matches[1]
+            $readingAccountsBlock = $false
+            continue
+        }
+        if ($line -match "^\s+Accounts:\s+(\d+)\s*$") {
+            $readingAccountsBlock = ([int]$Matches[1] -gt 0)
+            continue
+        }
+        if ($readingAccountsBlock) {
+            if ($line -match "^\s+Account \{name=([^,]+),\s*type=([^}]+)\}") {
+                $name = $Matches[1].Trim()
+                $type = $Matches[2].Trim()
+                $key = "$currentUserId|$type|$name"
+                if (-not $seen.ContainsKey($key)) {
+                    $seen[$key] = $true
+                    $ownerPkg = if ($typeToPkg.ContainsKey($type)) { $typeToPkg[$type] } else { "" }
+                    $accounts += [PSCustomObject]@{
+                        UserId  = $currentUserId
+                        Name    = $name
+                        Type    = $type
+                        Package = $ownerPkg
+                    }
+                }
+            } else {
+                # End of active Accounts block (entered AccountId/visibility/history section)
+                $readingAccountsBlock = $false
             }
         }
     }
@@ -204,54 +242,11 @@ function Invoke-SetDeviceOwner {
     )
 
     while ($true) {
-        $accounts = @(Get-DeviceAccounts -Serial $Serial)
-        $extraUsers = @(Get-SecondaryUsers -Serial $Serial)
-
-        if ($accounts.Count -gt 0 -or $extraUsers.Count -gt 0) {
-            Write-Host ""
-            Write-Host "Android blocks Device Owner while accounts or secondary profiles exist." -ForegroundColor Yellow
-            Write-Host "(Android security does not allow non-root ADB to delete your accounts automatically.)" -ForegroundColor DarkGray
-
-            if ($accounts.Count -gt 0) {
-                Write-Host ""
-                Write-Host "Accounts currently on your phone ($($accounts.Count)):" -ForegroundColor Cyan
-                foreach ($acc in $accounts) {
-                    Write-Host "  - $($acc.Name)  [$($acc.Type)]" -ForegroundColor White
-                }
-            }
-            if ($extraUsers.Count -gt 0) {
-                Write-Host ""
-                Write-Host "Secondary users/profiles detected ($($extraUsers.Count)):" -ForegroundColor Cyan
-                foreach ($u in $extraUsers) {
-                    Write-Host "  - User $($u.Id): $($u.Name) (e.g., Secure Folder / Work Profile / Dual Messenger)" -ForegroundColor White
-                }
-            }
-
-            if ($SkipConfirm) {
-                Write-Host ""
-                Write-Host "Remove the items above on your phone and re-run." -ForegroundColor Yellow
-                return
-            }
-
-            Write-Host ""
-            Write-Host "Opening 'Manage accounts' directly on your phone..." -ForegroundColor Green
-            Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS") | Out-Null
-
-            $resp = (Read-Host "Remove those accounts on your phone, then press ENTER to check again & set Device Owner (or type Q to cancel)").Trim()
-            if ($resp -match "^[Qq]") {
-                Write-Host "Cancelled." -ForegroundColor DarkGray
-                return
-            }
-            continue
-        }
-
-        if (-not $SkipConfirm) {
-            Write-Host ""
-            Write-Host "0 blocking accounts detected — ready to activate Device Owner!" -ForegroundColor Green
-        }
-
-        Write-Host "Running: adb -s $Serial shell dpm set-device-owner $AdminComponent" -ForegroundColor DarkGray
+        # Always attempt dpm set-device-owner directly first — Android itself is the source of truth.
+        Write-Host ""
+        Write-Host "Trying: adb -s $Serial shell dpm set-device-owner $AdminComponent" -ForegroundColor DarkGray
         $res = Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "dpm", "set-device-owner", $AdminComponent)
+
         if ($res.ExitCode -eq 0 -and $res.Output -notmatch "Error|Exception|Not allowed") {
             Write-Host "SUCCESS: Device Owner is now ACTIVE!" -ForegroundColor Green
             if (-not [string]::IsNullOrWhiteSpace($res.Output)) { Write-Host $res.Output -ForegroundColor DarkGray }
@@ -261,15 +256,83 @@ function Invoke-SetDeviceOwner {
                 Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS") | Out-Null
             }
             return
-        } else {
-            Write-Host "FAILED to set Device Owner:" -ForegroundColor Red
-            if (-not [string]::IsNullOrWhiteSpace($res.Output)) { Write-Host $res.Output -ForegroundColor Red }
-            if (-not $SkipConfirm) {
-                $retry = (Read-Host "Press R to retry, or ENTER to return to menu").Trim()
-                if ($retry -match "^[Rr]") { continue }
+        }
+
+        Write-Host "Android rejected Device Owner:" -ForegroundColor Yellow
+        if (-not [string]::IsNullOrWhiteSpace($res.Output)) {
+            $firstErrLine = ($res.Output -split "`r?`n" | Where-Object { $_ -match "IllegalStateException|SecurityException|Not allowed|Error" } | Select-Object -First 1)
+            if ($firstErrLine) {
+                Write-Host "  $($firstErrLine.Trim())" -ForegroundColor Red
+            } else {
+                Write-Host "  $($res.Output.Trim())" -ForegroundColor Red
             }
+        }
+
+        $accounts = @(Get-ActiveDeviceAccounts -Serial $Serial)
+        $extraUsers = @(Get-SecondaryUsers -Serial $Serial)
+
+        if ($accounts.Count -gt 0) {
+            Write-Host ""
+            Write-Host "Active accounts still registered on Android ($($accounts.Count)):" -ForegroundColor Cyan
+            $idx = 1
+            foreach ($acc in $accounts) {
+                $pkgNote = if ($acc.Package) { " -> App: $($acc.Package)" } else { "" }
+                Write-Host "  [$idx] $($acc.Name)  [$($acc.Type)]$pkgNote" -ForegroundColor White
+                $idx++
+            }
+            Write-Host ""
+            Write-Host "NOTE: Some apps (e.g. Adobe, Bigo Live) create HIDDEN sync accounts that do NOT appear" -ForegroundColor Yellow
+            Write-Host "      in Settings -> Manage accounts. To remove a hidden account, either Clear Data or" -ForegroundColor Yellow
+            Write-Host "      temporarily uninstall that app (you can reinstall it right after Device Owner activates)." -ForegroundColor Yellow
+        }
+
+        if ($extraUsers.Count -gt 0) {
+            Write-Host ""
+            Write-Host "Secondary users/profiles detected ($($extraUsers.Count)):" -ForegroundColor Cyan
+            foreach ($u in $extraUsers) {
+                Write-Host "  - User $($u.Id): $($u.Name) (e.g., Secure Folder / Work Profile / Dual Messenger)" -ForegroundColor White
+            }
+        }
+
+        if ($SkipConfirm) {
             return
         }
+
+        Write-Host ""
+        Write-Host "Next action:" -ForegroundColor White
+        Write-Host "  [ENTER] Retry Set Device Owner now" -ForegroundColor Green
+        Write-Host "  [M]     Open 'Manage accounts' on your phone" -ForegroundColor Cyan
+        if ($accounts.Count -gt 0) {
+            Write-Host "  [1-$($accounts.Count)]   Open App Info on your phone for that specific hidden-account app" -ForegroundColor Cyan
+        }
+        Write-Host "  [Q]     Cancel and return to menu" -ForegroundColor Gray
+        $choice = (Read-Host "Choose [ENTER / M / 1-$($accounts.Count) / Q]").Trim()
+
+        if ($choice -match "^[Qq]") {
+            Write-Host "Cancelled." -ForegroundColor DarkGray
+            return
+        } elseif ($choice -match "^[Mm]") {
+            Write-Host "Opening 'Manage accounts' on your phone..." -ForegroundColor Green
+            Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS") | Out-Null
+            Read-Host "Remove accounts on your phone, then press ENTER to retry" | Out-Null
+        } elseif ($choice -match "^\d+$") {
+            $pickIdx = [int]$choice - 1
+            if ($pickIdx -ge 0 -and $pickIdx -lt $accounts.Count) {
+                $picked = $accounts[$pickIdx]
+                if ($picked.Package) {
+                    Write-Host "Opening App Info for $($picked.Package) on your phone (Storage -> Clear data, or Uninstall)..." -ForegroundColor Green
+                    Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "am", "start", "-a", "android.settings.APPLICATION_DETAILS_SETTINGS", "-d", "package:$($picked.Package)") | Out-Null
+                    Read-Host "Clear Data or Uninstall $($picked.Package) on your phone, then press ENTER to retry" | Out-Null
+                } else {
+                    Write-Host "No owning package detected for '$($picked.Type)' — opening Manage accounts instead..." -ForegroundColor Yellow
+                    Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS") | Out-Null
+                    Read-Host "Press ENTER to retry" | Out-Null
+                }
+            } else {
+                Write-Host "Invalid number '$choice'." -ForegroundColor Red
+            }
+        }
+        # Empty ENTER loops right back and retries dpm set-device-owner
     }
 }
 
@@ -316,7 +379,7 @@ while ($true) {
     Write-Host ""
     Write-Host "Choose an ADB Provisioning Command:" -ForegroundColor White
     Write-Host "  [1] Grant WRITE_SECURE_SETTINGS (Accessibility Self-Heal — Recommended)" -ForegroundColor Green
-    Write-Host "  [2] Set Device Owner (Guided: auto-lists accounts & opens Manage Accounts)" -ForegroundColor Cyan
+    Write-Host "  [2] Set Device Owner (Tries immediately; lists blocking/hidden apps if needed)" -ForegroundColor Cyan
     Write-Host "  [3] Run Both [1] and [2]" -ForegroundColor Cyan
     Write-Host "  [4] Debug Recovery Only: Remove Active Admin (requires testOnly debug build)" -ForegroundColor Yellow
     Write-Host "  [5] Refresh Status" -ForegroundColor Gray
