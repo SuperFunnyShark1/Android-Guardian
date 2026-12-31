@@ -71,6 +71,7 @@ fun DashboardScreen(
     themePreference: AppThemePreference = AppThemePreference.AUTO,
     resolvedAppTheme: ResolvedAppTheme = ResolvedAppTheme.DEFAULT,
     themeSoundEnabled: Boolean = true,
+    morningFocusRemainingMs: Long = 0L,
     onSelectThemePreference: (AppThemePreference) -> Unit = {},
     onToggleThemeSound: (Boolean) -> Unit = {},
     onRequestPause: () -> Unit,
@@ -154,6 +155,10 @@ fun DashboardScreen(
                     )
                 }
             }
+        }
+
+        if (morningFocusRemainingMs > 0L) {
+            MorningFocusLockCard(remainingMs = morningFocusRemainingMs)
         }
 
         if (!notificationAccessGranted) {

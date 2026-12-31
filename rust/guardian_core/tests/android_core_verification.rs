@@ -1,3 +1,8 @@
+use guardian_core::alarm::{
+    compute_future_reminder_slots, is_alarm_modification_locked, is_post_wakeup_block_active,
+    post_wakeup_block_remaining_ms, ALARM_CANCEL_LOCK_WINDOW_MS, ALARM_CHALLENGE_IDLE_TIMEOUT_MS,
+    ALARM_IMPORTANT_DEEP_SLEEP_EXTRA_MS, ALARM_POST_WAKEUP_BLOCK_MS, ALARM_SNOOZE_DURATION_MS,
+};
 use guardian_core::catguard::{
     ChannelCacheEntry, ClassificationInput, RuleSet, SampledScore, ScoreCache, SqliteScoreCache,
     StubVideoClassifier, VideoClassifier, VideoMetadata,
@@ -205,4 +210,41 @@ fn android_core_hmac_tamper_detection() {
     let tag = compute_hmac_hex(&key, payload);
     assert!(verify_hmac_hex(&key, payload, &tag));
     assert!(!verify_hmac_hex(&key, b"tampered", &tag));
+}
+
+#[test]
+fn android_core_alarm_policy_contract() {
+    assert_eq!(ALARM_CANCEL_LOCK_WINDOW_MS, 1_200_000);
+    assert_eq!(ALARM_CHALLENGE_IDLE_TIMEOUT_MS, 300_000);
+    assert_eq!(ALARM_SNOOZE_DURATION_MS, 600_000);
+    assert_eq!(ALARM_IMPORTANT_DEEP_SLEEP_EXTRA_MS, 600_000);
+    assert_eq!(ALARM_POST_WAKEUP_BLOCK_MS, 1_800_000);
+
+    let trigger_ms = 1_800_000_000_000u64;
+    assert!(!is_alarm_modification_locked(
+        trigger_ms,
+        trigger_ms - ALARM_CANCEL_LOCK_WINDOW_MS,
+        false
+    ));
+    assert!(is_alarm_modification_locked(
+        trigger_ms,
+        trigger_ms - ALARM_CANCEL_LOCK_WINDOW_MS + 1,
+        false
+    ));
+    assert!(is_alarm_modification_locked(
+        trigger_ms,
+        trigger_ms - 10 * 3_600_000,
+        true
+    ));
+
+    let lock_until = 1_800_001_800_000u64;
+    assert_eq!(post_wakeup_block_remaining_ms(lock_until, lock_until - 42_000), 42_000);
+    assert!(is_post_wakeup_block_active(lock_until, lock_until - 1));
+    assert!(!is_post_wakeup_block_active(lock_until, lock_until));
+
+    let slots = compute_future_reminder_slots(trigger_ms, trigger_ms - 7 * 3_600_000);
+    assert_eq!(
+        slots.iter().map(|s| s.offset_hours).collect::<Vec<_>>(),
+        vec![6, 2]
+    );
 }

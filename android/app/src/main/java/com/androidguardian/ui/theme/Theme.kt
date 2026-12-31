@@ -149,6 +149,8 @@ val ChEmber = Color(0xFFD48A29)
 val ChBtnFill = Color(0xFF19191D)
 val ChText = Color(0xFFFFFFFF)
 val ChMuted = Color(0xFFB5B2AC)
+val AlarmMutedGold = Color(0xFFC9A24B)
+val AlarmGoldSurface = Color(0xFF1F190D)
 
 // Christmas palette (December — Pine Evergreen, Santa Crimson & Starlight Gold)
 val XmasBg = Color(0xFF0A2317)

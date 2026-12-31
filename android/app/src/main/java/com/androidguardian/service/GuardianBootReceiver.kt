@@ -5,10 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.os.UserManager
 import android.util.Log
+import com.androidguardian.alarm.scheduler.AlarmSystemReceiver
 import com.androidguardian.data.GuardianRepository
 
 /**
- * Re-applies Device Owner enforcement and WRITE_SECURE_SETTINGS Accessibility self-heal
+ * Re-applies Direct-Boot alarm recovery/rescheduling immediately (even before unlock)
+ * and re-applies Device Owner enforcement and WRITE_SECURE_SETTINGS Accessibility self-heal
  * on boot, user unlock, and app update without touching CE storage during Direct Boot.
  */
 class GuardianBootReceiver : BroadcastReceiver() {
@@ -20,15 +22,22 @@ class GuardianBootReceiver : BroadcastReceiver() {
         val userManager = appCtx.getSystemService(Context.USER_SERVICE) as? UserManager
         val isUnlocked = runCatching { userManager?.isUserUnlocked == true }.getOrDefault(false)
 
-        if (!isUnlocked) {
-            Log.i(TAG, "Received $action while CE storage locked; deferring policy sync until USER_UNLOCKED/BOOT_COMPLETED")
-            return
-        }
-
         val pendingResult = goAsync()
-        val repo = GuardianRepository.getInstance(appCtx)
-        repo.runBackground {
+        Thread {
             try {
+                // Always run Direct-Boot-safe alarm recovery & rescheduling even before first unlock
+                AlarmSystemReceiver.recoverAndReschedule(appCtx, action)
+
+                if (!isUnlocked) {
+                    Log.i(
+                        TAG,
+                        "Processed Direct Boot alarm sync for $action while CE locked; deferring CE policy sync until USER_UNLOCKED"
+                    )
+                    return@Thread
+                }
+
+                val repo = GuardianRepository.getInstance(appCtx)
+                repo.refreshFromDisk()
                 val nowSec = repo.effectiveNowEpochSec()
                 val status = repo.syncDeviceOwnerEnforcement(nowSec)
                 val healResult = AccessibilitySelfHealer.attemptSelfHeal(
@@ -47,7 +56,7 @@ class GuardianBootReceiver : BroadcastReceiver() {
             } finally {
                 pendingResult.finish()
             }
-        }
+        }.start()
     }
 
     companion object {

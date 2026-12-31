@@ -159,6 +159,7 @@ class YouTubeMediaTracker(
     private var lastSelfHealElapsedMs: Long = 0L
     private var lastLimitToastMs: Long = 0L
     private var wasPausedOnLastTick: Boolean? = null
+    private var wasMorningLockActiveOnLastTick: Boolean? = null
 
     @Volatile
     private var isTrackingActiveSession: Boolean = false
@@ -379,6 +380,11 @@ class YouTubeMediaTracker(
             Triple(controller, meta, identity)
         }
 
+        // Morning Focus Lock (30 min post-wakeup): blocks ALL YouTube playback regardless of budget or 1-video override
+        if (enforceMorningFocusLockIfNeeded(candidates)) {
+            return
+        }
+
         if (candidates.isEmpty()) {
             isTrackingActiveSession = false
             repository.setActivePlayback(null)
@@ -570,6 +576,11 @@ class YouTubeMediaTracker(
                 nowMs = nowMs
             ) ?: return@mapNotNull null
             Triple(controller, meta, identity)
+        }
+
+        // Morning Focus Lock (30 min post-wakeup): blocks ALL YouTube playback regardless of budget or 1-video override
+        if (enforceMorningFocusLockIfNeeded(candidates)) {
+            return
         }
 
         val chosen = candidates.firstOrNull { it.first.playbackState?.state == PlaybackState.STATE_PLAYING }
@@ -798,11 +809,17 @@ class YouTubeMediaTracker(
         val nowSec = repository.effectiveNowEpochSec()
         val state = repository.state.value
         val isPaused = state.isPaused(nowSec)
+        val morningLockActive = repository.morningFocusLockRemainingMs(nowSec * 1000L) > 0L
 
         if (wasPausedOnLastTick == true && !isPaused) {
             repository.syncDeviceOwnerEnforcement(nowSec)
         }
         wasPausedOnLastTick = isPaused
+
+        if (wasMorningLockActiveOnLastTick == true && !morningLockActive) {
+            repository.clearMorningFocusLockIfExpired()
+        }
+        wasMorningLockActiveOnLastTick = morningLockActive
 
         if (!forceCheck && (nowElapsedMs - lastSelfHealElapsedMs) < SELF_HEAL_INTERVAL_MS) {
             return
@@ -833,6 +850,42 @@ class YouTubeMediaTracker(
                 repository.syncDeviceOwnerEnforcementAsync(nowSec)
             }
         }
+    }
+
+    private fun enforceMorningFocusLockIfNeeded(
+        candidates: List<Triple<MediaController, MediaMetadata?, YouTubeMediaIdentity>>,
+        state: com.androidguardian.data.GuardianState = repository.state.value,
+        nowSec: Long = repository.effectiveNowEpochSec()
+    ): Boolean {
+        val morningLockRemMs = repository.morningFocusLockRemainingMs()
+        if (morningLockRemMs <= 0L || state.isPaused(nowSec)) return false
+        var stoppedAny = false
+        candidates.forEach { (ctrl, _, _) ->
+            val pState = ctrl.playbackState?.state
+            if (pState == PlaybackState.STATE_PLAYING || pState == PlaybackState.STATE_BUFFERING) {
+                runCatching { ctrl.transportControls.pause() }
+                runCatching { ctrl.transportControls.stop() }
+                stoppedAny = true
+            }
+        }
+        if (stoppedAny) {
+            val toastNow = System.currentTimeMillis()
+            if (toastNow - lastLimitToastMs >= 3_000L) {
+                lastLimitToastMs = toastNow
+                val minsLeft = (morningLockRemMs / 60_000L).coerceAtLeast(0L)
+                Toast.makeText(
+                    context,
+                    "Morning Focus Lock active (${minsLeft}m left) — YouTube blocked.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        if (candidates.isNotEmpty()) {
+            isTrackingActiveSession = false
+            repository.setActivePlayback(null)
+            return true
+        }
+        return false
     }
 
     private fun pauseWithToast(controller: MediaController) {

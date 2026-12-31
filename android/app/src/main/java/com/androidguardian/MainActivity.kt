@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -40,6 +41,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
@@ -47,6 +49,7 @@ import com.androidguardian.service.AccessibilitySelfHealer
 import com.androidguardian.service.GuardianNotificationListenerService
 import com.androidguardian.ui.ActiveChallengeState
 import com.androidguardian.ui.GuardianViewModel
+import com.androidguardian.ui.screens.AlarmsScreen
 import com.androidguardian.ui.screens.BlocklistScreen
 import com.androidguardian.ui.screens.ChallengeRunnerScreen
 import com.androidguardian.ui.screens.DashboardScreen
@@ -104,6 +107,7 @@ class MainActivity : ComponentActivity() {
             AccessibilitySelfHealer.attemptSelfHeal(applicationContext, state, nowSec)
         }
         viewModel.refreshServicePermissions()
+        viewModel.refreshAlarmReadiness()
         viewModel.refreshYoutubeBypassScan()
         viewModel.syncDeviceOwnerEnforcementAsync()
         if (GuardianRepository.isNotificationListenerEnabled(this)) {
@@ -124,7 +128,8 @@ class MainActivity : ComponentActivity() {
             NavTab("Blocklist", GuardianIcons.Block),
             NavTab("Challenge", GuardianIcons.MenuBook),
             NavTab("YT/Reels", GuardianIcons.PlayCircle),
-            NavTab("Setup", GuardianIcons.Checklist)
+            NavTab("Setup", GuardianIcons.Checklist),
+            NavTab("Alarms", GuardianIcons.Alarm)
         )
 
         setContent {
@@ -292,11 +297,17 @@ class MainActivity : ComponentActivity() {
                                                 selectedTab = idx
                                             },
                                             colors = navItemColors,
-                                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                            icon = {
+                                                Icon(
+                                                    tab.icon,
+                                                    contentDescription = tab.label,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            },
                                             label = {
                                                 Text(
                                                     text = tab.label,
-                                                    fontSize = 10.sp,
+                                                    fontSize = 9.sp,
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     overflow = TextOverflow.Clip
@@ -348,8 +359,9 @@ private fun GuardianTabContent(
     viewModel: GuardianViewModel
 ) {
     var nowEpochSec by remember { mutableLongStateOf(viewModel.nowEpochSec()) }
+    var nowEpochMs by remember { mutableLongStateOf(viewModel.nowEpochMs()) }
     val needsLiveTicker = when (selectedTab) {
-        0, 4 -> true
+        0, 4, 6 -> true
         3 -> challenge != null
         5 -> state.isPaused(nowEpochSec)
         else -> false
@@ -357,10 +369,12 @@ private fun GuardianTabContent(
 
     LaunchedEffect(selectedTab, needsLiveTicker) {
         nowEpochSec = viewModel.nowEpochSec()
+        nowEpochMs = viewModel.nowEpochMs()
         if (needsLiveTicker) {
             while (true) {
                 delay(1_000L)
                 nowEpochSec = viewModel.nowEpochSec()
+                nowEpochMs = viewModel.nowEpochMs()
             }
         }
     }
@@ -372,6 +386,7 @@ private fun GuardianTabContent(
             val notificationAccessGranted by viewModel.notificationAccessGranted.collectAsState()
             val notificationListenerConnected by viewModel.notificationListenerConnected.collectAsState()
             val budgetStatus = viewModel.budgetStatusAt(nowEpochSec)
+            val morningFocusRemainingMs = if (nowEpochMs >= 0L) viewModel.morningFocusLockRemainingMs() else 0L
             DashboardScreen(
                 state = state,
                 budgetStatus = budgetStatus,
@@ -383,6 +398,7 @@ private fun GuardianTabContent(
                 themePreference = state.themePreference,
                 resolvedAppTheme = resolvedAppTheme,
                 themeSoundEnabled = state.themeEffectsSoundEnabled,
+                morningFocusRemainingMs = morningFocusRemainingMs,
                 onSelectThemePreference = onSelectThemePreference,
                 onToggleThemeSound = onToggleThemeSound,
                 onRequestPause = {
@@ -523,6 +539,34 @@ private fun GuardianTabContent(
                     onSelectTab(3)
                 },
                 onPrepareFastDevUninstall = { viewModel.prepareFastDevUninstall() }
+            )
+        }
+        6 -> {
+            val alarmSnapshot by viewModel.alarmSnapshot.collectAsState()
+            val alarmReadiness by viewModel.alarmReadiness.collectAsState()
+            val deviceOwnerStatus by viewModel.deviceOwnerStatus.collectAsState()
+            val morningFocusRemainingMs = if (nowEpochMs >= 0L) viewModel.morningFocusLockRemainingMs() else 0L
+            AlarmsScreen(
+                snapshot = alarmSnapshot,
+                readiness = alarmReadiness,
+                deviceOwnerStatus = deviceOwnerStatus,
+                nowEpochSec = nowEpochSec,
+                nowEpochMs = nowEpochMs,
+                morningFocusRemainingMs = morningFocusRemainingMs,
+                themePreference = state.themePreference,
+                resolvedAppTheme = resolvedAppTheme,
+                themeSoundEnabled = state.themeEffectsSoundEnabled,
+                onSelectThemePreference = onSelectThemePreference,
+                onToggleThemeSound = onToggleThemeSound,
+                onRefreshReadiness = { viewModel.refreshAlarmReadiness() },
+                onSaveAlarm = { viewModel.saveAlarm(it) },
+                onToggleAlarm = { id, en -> viewModel.toggleAlarm(id, en) },
+                onDeleteAlarm = { viewModel.deleteAlarm(it) },
+                onSetDebugFakeSleepMode = { viewModel.setDebugFakeSleepMode(it) },
+                onTriggerDebugAlarmNow = { viewModel.triggerDebugTestAlarm(it, 0L) },
+                onTriggerDebugAlarmIn10s = { viewModel.triggerDebugTestAlarm(it, 10_000L) },
+                onCreateDebugLockedAlarm = { viewModel.createDebugLockedAlarm() },
+                onResetDebugAlarmState = { viewModel.resetDebugAlarmState() }
             )
         }
     }

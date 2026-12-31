@@ -10,6 +10,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,9 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.androidguardian.alarm.data.MorningFocusLockManager
+import com.androidguardian.alarm.service.AlarmPowerMenuGuard
+import com.androidguardian.alarm.ui.AlarmRingingActivity
 import com.androidguardian.data.BrowserYoutubeHint
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
@@ -57,8 +61,10 @@ class GuardianAccessibilityService : AccessibilityService() {
     private var lastAllowedBrowserUrl: String? = null
     private var lastAllowedCheckedState: GuardianState? = null
     private var lastAllowedBrowserVideoId: String? = null
+    private var lastAllowedMorningLockActive: Boolean = false
     private var lastBrowserHintUpdatedAtMs: Long = 0L
     private var lastYtTitleHintAtMs: Long = 0L
+    private var lastPowerMenuBlockMs: Long = 0L
 
     private val hiddenDefaultUrlPaths: List<String> by lazy {
         runCatching { hiddenDefaultUrlPathsList() }.getOrDefault(emptyList())
@@ -124,7 +130,16 @@ class GuardianAccessibilityService : AccessibilityService() {
         val nowMs = System.currentTimeMillis()
         val nowSec = repository.effectiveNowEpochSec()
 
+        // Scoped Power-Menu Guard: active ONLY while a Guardian Alarm is ringing or challenged
+        val powerGuardActive = repository.isAlarmPowerOffGuardActive()
+        if (powerGuardActive && pkg in SYSTEM_POWER_MENU_PACKAGES) {
+            if (checkAndBlockAlarmPowerMenu(event, pkg, nowMs)) return
+        }
+
         if (state.isPaused(nowSec)) return
+
+        val morningLockRemMs = repository.morningFocusLockRemainingMs()
+        val morningLockActive = morningLockRemMs > 0L
 
         val isBrowser = pkg in YouTubeAntiBypassDetector.KNOWN_BROWSER_PACKAGES || pkg in EXTRA_WEBVIEW_BROWSERS
         val isInstaller = pkg in PACKAGE_INSTALLER_PACKAGES
@@ -135,6 +150,16 @@ class GuardianAccessibilityService : AccessibilityService() {
         if (isInstagram && redirectingInstagramHome.get()) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (morningLockActive && MorningFocusLockManager.isPackageBlockedByMorningLock(
+                    packageName = pkg,
+                    bypassAutoBlockedPackages = repository.youtubeBypassScan.value.autoBlockedPackages,
+                    lockActive = true
+                )
+            ) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                showBlockedToast("Morning Focus Lock — ${formatMorningLockRemaining(morningLockRemMs)} left")
+                return
+            }
             if (repository.isPackageBlocked(pkg, nowSec)) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 showBlockedToast("Blocked by Android Guardian")
@@ -159,13 +184,26 @@ class GuardianAccessibilityService : AccessibilityService() {
                     repository.updateForegroundYoutubeTitleHint(title, nowMs)
                 }
             } else if (isBrowser) {
-                inspectBrowserUrl(pkg, state, event.source ?: rootInActiveWindow, nowMs, nowSec)
+                inspectBrowserUrl(pkg, state, event.source ?: rootInActiveWindow, nowMs, nowSec, morningLockRemMs)
             }
             return
         }
 
         // Fast O(1) exit for scrolled/content events on unrelated apps
         if (!isSettings && !isInstagram && !isYoutube && !isBrowser && !isInstaller) return
+
+        if (morningLockActive && (isInstagram || isYoutube || repository.isPackageBlocked(pkg, nowSec))) {
+            if (MorningFocusLockManager.isPackageBlockedByMorningLock(
+                    packageName = pkg,
+                    bypassAutoBlockedPackages = repository.youtubeBypassScan.value.autoBlockedPackages,
+                    lockActive = true
+                )
+            ) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                showBlockedToast("Morning Focus Lock — ${formatMorningLockRemaining(morningLockRemMs)} left")
+                return
+            }
+        }
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
@@ -217,10 +255,56 @@ class GuardianAccessibilityService : AccessibilityService() {
                         }
                     }
                 } else if (isBrowser) {
-                    inspectBrowserUrl(pkg, state, event.source ?: rootInActiveWindow, nowMs, nowSec)
+                    inspectBrowserUrl(pkg, state, event.source ?: rootInActiveWindow, nowMs, nowSec, morningLockRemMs)
                 }
             }
         }
+    }
+
+    private fun checkAndBlockAlarmPowerMenu(
+        event: AccessibilityEvent,
+        pkg: String,
+        nowMs: Long
+    ): Boolean {
+        val texts = collectShallowSettingsTexts(event)
+        val matched = AlarmPowerMenuGuard.isPowerMenuWindow(
+            packageName = pkg,
+            className = event.className?.toString(),
+            visibleTexts = texts
+        )
+        if (!matched) return false
+
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        }
+        val activeRt = repository.alarmSnapshot.value.activeRuntime
+        if (activeRt != null && activeRt.isRingingOrChallenged()) {
+            val restoreIntent = Intent(this, AlarmRingingActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                putExtra(AlarmRingingActivity.EXTRA_ALARM_ID, activeRt.alarmId)
+                putExtra(AlarmRingingActivity.EXTRA_ALARM_INSTANCE_ID, activeRt.alarmInstanceId)
+            }
+            runCatching { startActivity(restoreIntent) }
+        }
+        if (nowMs - lastPowerMenuBlockMs >= 2_000L) {
+            lastPowerMenuBlockMs = nowMs
+            Toast.makeText(
+                this,
+                "Power menu blocked while Guardian Alarm is active.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        return true
+    }
+
+    private fun formatMorningLockRemaining(remMs: Long): String {
+        val totalSecs = (remMs / 1000L).coerceAtLeast(0L)
+        val mins = totalSecs / 60L
+        val secs = totalSecs % 60L
+        return "${mins}m ${secs}s"
     }
 
     override fun onInterrupt() = Unit
@@ -319,13 +403,19 @@ class GuardianAccessibilityService : AccessibilityService() {
         state: GuardianState,
         root: AccessibilityNodeInfo?,
         nowMs: Long,
-        nowSec: Long
+        nowSec: Long,
+        morningLockRemMs: Long
     ) {
         if (root == null) return
         val urlText = findBrowserUrlText(pkg, root) ?: return
+        val morningLockActive = morningLockRemMs > 0L
 
         // Fast memoized exit while scrolling an already-verified allowed page
-        if (pkg == lastAllowedBrowserPkg && urlText == lastAllowedBrowserUrl && state === lastAllowedCheckedState) {
+        if (pkg == lastAllowedBrowserPkg &&
+            urlText == lastAllowedBrowserUrl &&
+            state === lastAllowedCheckedState &&
+            morningLockActive == lastAllowedMorningLockActive
+        ) {
             val cachedVid = lastAllowedBrowserVideoId
             if (cachedVid != null && (nowMs - lastBrowserHintUpdatedAtMs) >= 10_000L) {
                 lastBrowserHintUpdatedAtMs = nowMs
@@ -342,6 +432,20 @@ class GuardianAccessibilityService : AccessibilityService() {
         }
 
         val urlLower = urlText.trim().lowercase()
+
+        // Post-wakeup Morning Focus Lock: block Instagram & YouTube URLs/proxies unconditionally for 30 min
+        if (morningLockActive && (
+                MorningFocusLockManager.isHostOrUrlBlockedByMorningLock(urlText, true) ||
+                    runCatching { isYtProxyUrl(urlText) }.getOrDefault(false)
+                )
+        ) {
+            lastAllowedBrowserUrl = null
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            showBlockedToast("Morning Focus Lock — ${formatMorningLockRemaining(morningLockRemMs)} left")
+            return
+        }
 
         // Block extension management pages during active tamper guard
         if (state.isTamperGuardActive(nowSec) && BLOCKED_BROWSER_INTERNAL_URLS.any { urlLower.startsWith(it) }) {
@@ -410,6 +514,7 @@ class GuardianAccessibilityService : AccessibilityService() {
         lastAllowedBrowserUrl = urlText
         lastAllowedCheckedState = state
         lastAllowedBrowserVideoId = videoId
+        lastAllowedMorningLockActive = morningLockActive
 
         if (videoId != null) {
             lastBrowserHintUpdatedAtMs = nowMs
@@ -1788,6 +1893,12 @@ class GuardianAccessibilityService : AccessibilityService() {
             "com.android.packageinstaller",
             "com.google.android.packageinstaller",
             "com.samsung.android.packageinstaller"
+        )
+
+        private val SYSTEM_POWER_MENU_PACKAGES = setOf(
+            "com.android.systemui",
+            "android",
+            "com.samsung.android.globalactions"
         )
 
         private val BLOCKED_BROWSER_INTERNAL_URLS = listOf(

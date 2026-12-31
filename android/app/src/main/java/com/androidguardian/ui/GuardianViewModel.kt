@@ -1,11 +1,24 @@
 package com.androidguardian.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.androidguardian.BuildConfig
+import com.androidguardian.alarm.challenge.photo.VerifierStatus
+import com.androidguardian.alarm.data.AlarmMutationCheck
+import com.androidguardian.alarm.model.AlarmStoreSnapshot
+import com.androidguardian.alarm.model.AlarmType
+import com.androidguardian.alarm.model.DebugFakeSleepMode
+import com.androidguardian.alarm.model.GuardianAlarm
+import com.androidguardian.alarm.model.SimonSaysConfig
+import com.androidguardian.alarm.scheduler.AlarmNotificationHelper
+import com.androidguardian.alarm.scheduler.AlarmScheduler
+import com.androidguardian.alarm.sleep.WatchStatus
 import com.androidguardian.challenge.ExternalProof
 import com.androidguardian.challenge.HmacStubExternalProofVerifier
 import com.androidguardian.challenge.ProofVerificationResult
@@ -90,6 +103,18 @@ data class ActiveChallengeState(
     val expiresAtEpochSec: Long
 )
 
+data class AlarmReadinessStatus(
+    val canScheduleExactAlarms: Boolean = false,
+    val canUseFullScreenIntent: Boolean = false,
+    val canPostNotifications: Boolean = false,
+    val cameraPermissionGranted: Boolean = false,
+    val watchStatus: WatchStatus = WatchStatus(detected = false),
+    val healthConnectAvailable: Boolean = false,
+    val healthConnectSleepGranted: Boolean = false,
+    val mobileClipStatus: VerifierStatus = VerifierStatus.MODEL_MISSING,
+    val mobileClipDetail: String = ""
+)
+
 class GuardianViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = GuardianRepository.getInstance(application)
 
@@ -103,6 +128,10 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     val vpnActive: StateFlow<Boolean> = repository.vpnActive
     val vpnRevoked: StateFlow<Boolean> = repository.vpnRevoked
     val clockTamperDetected: StateFlow<Boolean> = repository.clockTamperDetected
+    val alarmSnapshot: StateFlow<AlarmStoreSnapshot> = repository.alarmSnapshot
+
+    private val _alarmReadiness = MutableStateFlow(AlarmReadinessStatus())
+    val alarmReadiness: StateFlow<AlarmReadinessStatus> = _alarmReadiness.asStateFlow()
 
     private val _qotdOffset = MutableStateFlow(0)
     val qotdOffset: StateFlow<Int> = _qotdOffset.asStateFlow()
@@ -167,6 +196,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             repository.notificationListenerConnected.collect { refreshSetupCheck() }
         }
         loadQuoteOfTheDay(0, loadArtwork = false)
+        refreshAlarmReadiness()
     }
 
     private val _challenge = MutableStateFlow<ActiveChallengeState?>(null)
@@ -208,6 +238,113 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         runCatching { challengeInactivityTimeoutSecs().toLong() }.getOrDefault(300L)
 
     fun nowEpochSec(): Long = repository.effectiveNowEpochSec()
+
+    fun nowEpochMs(): Long = repository.effectiveNowEpochMs()
+
+    fun morningFocusLockRemainingMs(): Long = repository.morningFocusLockRemainingMs()
+
+    fun refreshAlarmReadiness() {
+        val app = getApplication<Application>()
+        val watchStatus = repository.watchDetector.checkWatchStatus()
+        val hcAvailable = repository.sleepStageProvider.isAvailable()
+        val clipStatus = repository.alarmPhotoVerifier.status()
+        val clipDetail = repository.alarmPhotoVerifier.statusDetail()
+        _alarmReadiness.value = AlarmReadinessStatus(
+            canScheduleExactAlarms = AlarmScheduler.canScheduleExactAlarms(app),
+            canUseFullScreenIntent = AlarmNotificationHelper.canUseFullScreenIntent(app),
+            canPostNotifications = AlarmNotificationHelper.canPostNotifications(app),
+            cameraPermissionGranted = ContextCompat.checkSelfPermission(
+                app,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED,
+            watchStatus = watchStatus,
+            healthConnectAvailable = hcAvailable,
+            healthConnectSleepGranted = _alarmReadiness.value.healthConnectSleepGranted,
+            mobileClipStatus = clipStatus,
+            mobileClipDetail = clipDetail
+        )
+        if (hcAvailable) {
+            viewModelScope.launch {
+                val sleepGranted = repository.sleepStageProvider.hasReadSleepPermission()
+                _alarmReadiness.value = _alarmReadiness.value.copy(healthConnectSleepGranted = sleepGranted)
+            }
+        }
+    }
+
+    fun saveAlarm(alarm: GuardianAlarm): Boolean {
+        return when (val res = repository.upsertAlarm(alarm)) {
+            AlarmMutationCheck.Allowed -> {
+                _bannerMessage.value = "Saved alarm '${alarm.label}'"
+                true
+            }
+            is AlarmMutationCheck.Denied -> {
+                _bannerMessage.value = res.reason
+                false
+            }
+        }
+    }
+
+    fun toggleAlarm(alarmId: String, enabled: Boolean): Boolean {
+        return when (val res = repository.toggleAlarmEnabled(alarmId, enabled)) {
+            AlarmMutationCheck.Allowed -> {
+                _bannerMessage.value = if (enabled) "Alarm enabled" else "Alarm disabled"
+                true
+            }
+            is AlarmMutationCheck.Denied -> {
+                _bannerMessage.value = res.reason
+                false
+            }
+        }
+    }
+
+    fun deleteAlarm(alarmId: String): Boolean {
+        return when (val res = repository.deleteAlarm(alarmId)) {
+            AlarmMutationCheck.Allowed -> {
+                _bannerMessage.value = "Alarm deleted"
+                true
+            }
+            is AlarmMutationCheck.Denied -> {
+                _bannerMessage.value = res.reason
+                false
+            }
+        }
+    }
+
+    fun setDebugFakeSleepMode(mode: DebugFakeSleepMode) {
+        repository.setDebugFakeSleepMode(mode)
+        _bannerMessage.value = "Watch 7 simulator: ${mode.displayName}"
+    }
+
+    fun triggerDebugTestAlarm(type: AlarmType, delayMs: Long = 0L) {
+        repository.triggerDebugTestAlarm(type, delayMs)
+        _bannerMessage.value = if (delayMs <= 0L) {
+            "Triggering ${type.displayName} test alarm..."
+        } else {
+            "Scheduled ${type.displayName} test alarm in ${delayMs / 1000L}s"
+        }
+    }
+
+    fun createDebugLockedAlarm() {
+        val targetMs = System.currentTimeMillis() + 15L * 60_000L
+        val targetZdt = java.time.Instant.ofEpochMilli(targetMs).atZone(java.time.ZoneId.systemDefault())
+        val alarm = GuardianAlarm(
+            id = "dev_lock_window_alarm",
+            label = "Dev 15m Lock Test",
+            hour = targetZdt.hour,
+            minute = targetZdt.minute,
+            repeatDays = emptySet(),
+            enabled = true,
+            type = AlarmType.IMPORTANT,
+            simonSaysConfig = SimonSaysConfig.defaultFor(AlarmType.IMPORTANT),
+            requiredPhotoItemKeys = GuardianAlarm.defaultPhotoItemsFor(AlarmType.IMPORTANT)
+        )
+        saveAlarm(alarm)
+    }
+
+    fun resetDebugAlarmState() {
+        repository.resetDebugAlarmLocksAndState()
+        _bannerMessage.value = "Cleared active alarm runtime & Morning Focus Lock"
+    }
 
     fun isPrivateDnsActiveOnNetwork(): Boolean =
         GuardianDnsVpnService.isPrivateDnsActive(getApplication())

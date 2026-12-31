@@ -46,7 +46,9 @@ data class GuardianState(
     val themeEffectsSoundEnabled: Boolean = true,
     val instagramBlockedKeywords: List<String> = emptyList(),
     val instagramBlockedProfiles: List<String> = emptyList(),
-    val defaultRemovablePackagesSeeded: Boolean = true
+    val defaultRemovablePackagesSeeded: Boolean = true,
+    val alarmStateMirrorJson: String? = null,
+    val postWakeupBlockUntilEpochMs: Long? = null
 ) {
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
@@ -158,7 +160,17 @@ class GuardianStateStore(private val context: Context) {
                 themeEffectsSoundEnabled = obj.optBoolean("theme_effects_sound_enabled", true),
                 instagramBlockedKeywords = obj.optJSONArray("instagram_blocked_keywords").toStringList(),
                 instagramBlockedProfiles = obj.optJSONArray("instagram_blocked_profiles").toStringList(),
-                defaultRemovablePackagesSeeded = true
+                defaultRemovablePackagesSeeded = true,
+                alarmStateMirrorJson = if (obj.isNull("alarm_state_mirror_json") || !obj.has("alarm_state_mirror_json")) {
+                    null
+                } else {
+                    obj.optString("alarm_state_mirror_json").takeIf { it.isNotBlank() }
+                },
+                postWakeupBlockUntilEpochMs = if (obj.isNull("post_wakeup_block_until_epoch_ms") || !obj.has("post_wakeup_block_until_epoch_ms")) {
+                    null
+                } else {
+                    obj.optLong("post_wakeup_block_until_epoch_ms")
+                }
             )
             if (!alreadySeeded) {
                 saveLocked(loaded)
@@ -207,6 +219,16 @@ class GuardianStateStore(private val context: Context) {
             put("instagram_blocked_keywords", JSONArray(enforcedState.instagramBlockedKeywords))
             put("instagram_blocked_profiles", JSONArray(enforcedState.instagramBlockedProfiles))
             put("default_removable_packages_seeded", enforcedState.defaultRemovablePackagesSeeded)
+            if (enforcedState.alarmStateMirrorJson != null) {
+                put("alarm_state_mirror_json", enforcedState.alarmStateMirrorJson)
+            } else {
+                put("alarm_state_mirror_json", JSONObject.NULL)
+            }
+            if (enforcedState.postWakeupBlockUntilEpochMs != null) {
+                put("post_wakeup_block_until_epoch_ms", enforcedState.postWakeupBlockUntilEpochMs)
+            } else {
+                put("post_wakeup_block_until_epoch_ms", JSONObject.NULL)
+            }
         }
         val payload = payloadObj.toString()
         val key = getOrCreateKeyHexLocked()

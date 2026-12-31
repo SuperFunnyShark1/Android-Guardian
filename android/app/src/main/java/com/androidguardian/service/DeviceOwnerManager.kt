@@ -1,6 +1,7 @@
 package com.androidguardian.service
 
 import android.Manifest
+import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -11,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.UserManager
 import android.util.Log
+import com.androidguardian.alarm.data.MorningFocusLockManager
 import com.androidguardian.data.GuardianState
 
 data class ExpectedEnforcementPlan(
@@ -77,7 +79,8 @@ object DeviceOwnerPolicy {
         state: GuardianState,
         nowEpochSec: Long,
         youtubeProxyDomains: List<String> = emptyList(),
-        hiddenDefaultUrlPaths: List<String> = emptyList()
+        hiddenDefaultUrlPaths: List<String> = emptyList(),
+        morningFocusLockActive: Boolean = false
     ): ExpectedEnforcementPlan {
         if (state.isPaused(nowEpochSec)) {
             return ExpectedEnforcementPlan(
@@ -111,6 +114,11 @@ object DeviceOwnerPolicy {
         }
 
         val effectiveProxies = if (state.youtubeGuardEnabled) youtubeProxyDomains else emptyList()
+        val extraMorningDomains = if (morningFocusLockActive) {
+            MorningFocusLockManager.MORNING_LOCK_CHROME_DOMAINS
+        } else {
+            emptyList()
+        }
         return ExpectedEnforcementPlan(
             uninstallBlocked = true,
             userRestrictionsToAdd = toAdd,
@@ -118,7 +126,7 @@ object DeviceOwnerPolicy {
             privateDnsHost = state.privateDnsFilterMode.host,
             suspendBlockedPackages = true,
             chromeUrlBlocklist = buildChromeUrlBlocklist(
-                blockedDomains = state.blockedDomains,
+                blockedDomains = state.blockedDomains + extraMorningDomains,
                 blockedUrlPaths = state.blockedUrlPaths,
                 youtubeProxyDomains = effectiveProxies,
                 hiddenDefaultUrlPaths = hiddenDefaultUrlPaths
@@ -198,7 +206,10 @@ class DeviceOwnerManager(private val context: Context) {
         nowEpochSec: Long,
         extraBlockedPackages: Set<String> = emptySet(),
         youtubeProxyDomains: List<String> = emptyList(),
-        hiddenDefaultUrlPaths: List<String> = emptyList()
+        hiddenDefaultUrlPaths: List<String> = emptyList(),
+        morningFocusLockActive: Boolean = false,
+        extraMorningLockPackages: Set<String> = emptySet(),
+        unsuspendMorningLockPackages: Set<String> = emptySet()
     ): DeviceOwnerStatus =
         synchronized(enforcementLock) {
             val manager = dpm
@@ -219,7 +230,8 @@ class DeviceOwnerManager(private val context: Context) {
                 state = state,
                 nowEpochSec = nowEpochSec,
                 youtubeProxyDomains = youtubeProxyDomains,
-                hiddenDefaultUrlPaths = hiddenDefaultUrlPaths
+                hiddenDefaultUrlPaths = hiddenDefaultUrlPaths,
+                morningFocusLockActive = morningFocusLockActive
             )
 
             runCatching {
@@ -276,10 +288,15 @@ class DeviceOwnerManager(private val context: Context) {
                 }.onFailure { Log.w(TAG, "addUserRestriction($restriction) failed", it) }
             }
 
-            val effectivePackages = if (state.youtubeGuardEnabled) {
+            val basePackages = if (state.youtubeGuardEnabled) {
                 state.blockedPackages + extraBlockedPackages
             } else {
                 state.blockedPackages
+            }
+            val effectivePackages = if (morningFocusLockActive) {
+                basePackages + extraMorningLockPackages
+            } else {
+                basePackages
             }
             val targetPackages = effectivePackages
                 .map { it.trim() }
@@ -296,6 +313,18 @@ class DeviceOwnerManager(private val context: Context) {
                     .toTypedArray()
                 if (toUnsuspend.isNotEmpty()) {
                     runCatching { manager.setPackagesSuspended(adminComponent, toUnsuspend, false) }
+                }
+            }
+
+            // Unsuspend packages managed exclusively by Morning Focus Lock once the 30-min window ends.
+            if (!morningFocusLockActive && unsuspendMorningLockPackages.isNotEmpty()) {
+                val toUnsuspendMorning = unsuspendMorningLockPackages
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it != context.packageName }
+                    .distinct()
+                    .toTypedArray()
+                if (toUnsuspendMorning.isNotEmpty()) {
+                    runCatching { manager.setPackagesSuspended(adminComponent, toUnsuspendMorning, false) }
                 }
             }
 
@@ -373,7 +402,7 @@ class DeviceOwnerManager(private val context: Context) {
                 }.onFailure { Log.w(TAG, "setGlobalPrivateDnsModeOpportunistic failed", it) }
             }
 
-            val targetPackages = blockedPackages
+            val targetPackages = (blockedPackages + MorningFocusLockManager.MORNING_LOCK_PACKAGES)
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && it != context.packageName }
                 .distinct()
@@ -383,6 +412,10 @@ class DeviceOwnerManager(private val context: Context) {
                     manager.setPackagesSuspended(adminComponent, targetPackages, false)
                 }.onFailure { Log.w(TAG, "setPackagesSuspended(false) on release failed", it) }
             }
+
+            runCatching {
+                manager.setLockTaskPackages(adminComponent, emptyArray())
+            }.onFailure { Log.w(TAG, "clear setLockTaskPackages on release failed", it) }
 
             runCatching {
                 manager.setApplicationRestrictions(
@@ -422,6 +455,32 @@ class DeviceOwnerManager(private val context: Context) {
             }
             !isDeviceOwner() && !isAdminActive()
         }
+
+    fun enterAlarmLockTask(activity: Activity, setupCompleted: Boolean): Boolean {
+        val manager = dpm ?: return false
+        if (!setupCompleted || !isDeviceOwner() || !isAdminActive()) return false
+        return runCatching {
+            manager.setLockTaskPackages(adminComponent, arrayOf(context.packageName))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                // Omit LOCK_TASK_FEATURE_GLOBAL_ACTIONS, Home, Overview, Notifications, and Keyguard
+                // so the power menu and exits are suppressed cleanly during active ringing/challenges.
+                manager.setLockTaskFeatures(adminComponent, DevicePolicyManager.LOCK_TASK_FEATURE_NONE)
+            }
+            activity.startLockTask()
+            true
+        }.getOrElse { err ->
+            Log.w(TAG, "enterAlarmLockTask failed", err)
+            false
+        }
+    }
+
+    fun exitAlarmLockTask(activity: Activity?) {
+        runCatching { activity?.stopLockTask() }
+        val manager = dpm ?: return
+        if (isDeviceOwner() && isAdminActive()) {
+            runCatching { manager.setLockTaskPackages(adminComponent, emptyArray()) }
+        }
+    }
 
     fun readStatus(state: GuardianState): DeviceOwnerStatus {
         val manager = dpm

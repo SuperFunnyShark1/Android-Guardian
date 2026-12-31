@@ -4,6 +4,10 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use guardian_core::alarm::{
+    compute_future_reminder_slots, is_alarm_modification_locked, is_post_wakeup_block_active,
+    post_wakeup_block_remaining_ms, ALARM_CANCEL_LOCK_WINDOW_MS, ALARM_POST_WAKEUP_BLOCK_MS,
+};
 use guardian_core::catguard::{
     ClassificationInput, RuleSet, StubVideoClassifier, VideoClassifier, VideoMetadata,
 };
@@ -613,4 +617,52 @@ pub fn catguard_sqlite_cache_put_get_check(
         .get(&channel_id, &bundle_version)
         .map_err(err_internal)?;
     Ok(loaded.is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Guardian Alarm pure policy exports
+// ---------------------------------------------------------------------------
+
+#[uniffi::export]
+pub fn alarm_cancel_lock_window_ms() -> u64 {
+    ALARM_CANCEL_LOCK_WINDOW_MS
+}
+
+#[uniffi::export]
+pub fn alarm_post_wakeup_block_ms() -> u64 {
+    ALARM_POST_WAKEUP_BLOCK_MS
+}
+
+#[uniffi::export]
+pub fn alarm_is_modification_locked(
+    next_trigger_epoch_ms: u64,
+    effective_now_epoch_ms: u64,
+    runtime_active: bool,
+) -> bool {
+    is_alarm_modification_locked(next_trigger_epoch_ms, effective_now_epoch_ms, runtime_active)
+}
+
+#[uniffi::export]
+pub fn alarm_post_wakeup_remaining_ms(
+    block_until_epoch_ms: u64,
+    effective_now_epoch_ms: u64,
+) -> u64 {
+    post_wakeup_block_remaining_ms(block_until_epoch_ms, effective_now_epoch_ms)
+}
+
+#[uniffi::export]
+pub fn alarm_is_post_wakeup_block_active(
+    block_until_epoch_ms: u64,
+    effective_now_epoch_ms: u64,
+) -> bool {
+    is_post_wakeup_block_active(block_until_epoch_ms, effective_now_epoch_ms)
+}
+
+#[uniffi::export]
+pub fn alarm_compute_reminder_slots_json(
+    next_trigger_epoch_ms: u64,
+    effective_now_epoch_ms: u64,
+) -> String {
+    let slots = compute_future_reminder_slots(next_trigger_epoch_ms, effective_now_epoch_ms);
+    serde_json::to_string(&slots).unwrap_or_else(|_| "[]".to_string())
 }

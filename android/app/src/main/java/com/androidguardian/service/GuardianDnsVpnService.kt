@@ -7,6 +7,7 @@ import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.util.LruCache
+import com.androidguardian.alarm.data.MorningFocusLockManager
 import com.androidguardian.data.GuardianRepository
 import uniffi.guardian_bridge.expandBlockedDomains
 import uniffi.guardian_bridge.isYtProxyHost
@@ -98,10 +99,12 @@ class GuardianDnsVpnService : VpnService() {
             val nowSec = repo.effectiveNowEpochSec()
             val state = repo.state.value
             val paused = state.isPaused(nowSec)
+            val morningLockActive = repo.morningFocusLockRemainingMs(nowSec * 1000L) > 0L
             val blocked = !paused && shouldSinkholeDomain(
                 qname = parsed.qname,
                 userDomains = state.blockedDomains,
-                youtubeGuardEnabled = state.youtubeGuardEnabled
+                youtubeGuardEnabled = state.youtubeGuardEnabled,
+                morningFocusLockActive = morningLockActive
             )
 
             val responseDns = if (blocked) {
@@ -151,7 +154,7 @@ class GuardianDnsVpnService : VpnService() {
         const val ACTION_STOP = "com.androidguardian.action.STOP_DNS_VPN"
 
         private val domainCacheLock = Any()
-        private var cachedRuleKey: Pair<List<String>, Boolean>? = null
+        private var cachedRuleKey: Triple<List<String>, Boolean, Boolean>? = null
         private var cachedExpandedSet: Set<String> = emptySet()
         private val hostDecisionCache = LruCache<String, Boolean>(256)
 
@@ -165,17 +168,23 @@ class GuardianDnsVpnService : VpnService() {
         fun shouldSinkholeDomain(
             qname: String,
             userDomains: List<String>,
-            youtubeGuardEnabled: Boolean
+            youtubeGuardEnabled: Boolean,
+            morningFocusLockActive: Boolean = false
         ): Boolean {
             val host = normalizeHostKey(qname)
             if (host.isEmpty() || !host.contains('.')) return false
 
-            val ruleKey = userDomains to youtubeGuardEnabled
+            val ruleKey = Triple(userDomains, youtubeGuardEnabled, morningFocusLockActive)
             val expandedSet = synchronized(domainCacheLock) {
                 if (cachedRuleKey != ruleKey) {
+                    val effectiveInputs = if (morningFocusLockActive) {
+                        userDomains + MorningFocusLockManager.MORNING_LOCK_DOMAINS
+                    } else {
+                        userDomains
+                    }
                     val expanded = runCatching {
-                        expandBlockedDomains(userDomains, youtubeGuardEnabled)
-                    }.getOrDefault(userDomains)
+                        expandBlockedDomains(effectiveInputs, youtubeGuardEnabled)
+                    }.getOrDefault(effectiveInputs)
                     cachedExpandedSet = expanded.mapNotNullTo(HashSet(expanded.size)) {
                         normalizeHostKey(it).takeIf { norm -> norm.contains('.') }
                     }

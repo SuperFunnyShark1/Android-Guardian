@@ -1,5 +1,6 @@
 package com.androidguardian.data
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.net.ConnectivityManager
@@ -7,6 +8,24 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import com.androidguardian.BuildConfig
+import com.androidguardian.alarm.challenge.photo.OnnxMobileClipPhotoVerifier
+import com.androidguardian.alarm.data.AlarmLockPolicy
+import com.androidguardian.alarm.data.AlarmMutationCheck
+import com.androidguardian.alarm.data.DirectBootAlarmStore
+import com.androidguardian.alarm.data.MorningFocusLockManager
+import com.androidguardian.alarm.model.AlarmConstants
+import com.androidguardian.alarm.model.AlarmRuntimePhase
+import com.androidguardian.alarm.model.AlarmStoreJson
+import com.androidguardian.alarm.model.AlarmStoreSnapshot
+import com.androidguardian.alarm.model.AlarmType
+import com.androidguardian.alarm.model.DebugFakeSleepMode
+import com.androidguardian.alarm.model.GuardianAlarm
+import com.androidguardian.alarm.model.SimonSaysConfig
+import com.androidguardian.alarm.scheduler.AlarmNotificationHelper
+import com.androidguardian.alarm.scheduler.AlarmScheduler
+import com.androidguardian.alarm.service.AlarmRingingService
+import com.androidguardian.alarm.sleep.GalaxyWatchDetector
+import com.androidguardian.alarm.sleep.HealthConnectSleepStageProvider
 import com.androidguardian.service.DeviceOwnerManager
 import com.androidguardian.service.DeviceOwnerStatus
 import com.androidguardian.service.GuardianAccessibilityService
@@ -107,6 +126,22 @@ class GuardianRepository private constructor(private val appContext: Context) {
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
 
+    val directBootAlarmStore: DirectBootAlarmStore = DirectBootAlarmStore(appContext)
+    private val _alarmSnapshot = MutableStateFlow(directBootAlarmStore.load())
+    val alarmSnapshot: StateFlow<AlarmStoreSnapshot> = _alarmSnapshot.asStateFlow()
+
+    val watchDetector: GalaxyWatchDetector by lazy {
+        GalaxyWatchDetector(appContext)
+    }
+
+    val sleepStageProvider: HealthConnectSleepStageProvider by lazy {
+        HealthConnectSleepStageProvider(appContext, watchDetector)
+    }
+
+    val alarmPhotoVerifier: OnnxMobileClipPhotoVerifier by lazy {
+        OnnxMobileClipPhotoVerifier(appContext)
+    }
+
     init {
         netClockGuard.seedFromSystem(
             wallClockSec = System.currentTimeMillis() / 1000L,
@@ -141,6 +176,290 @@ class GuardianRepository private constructor(private val appContext: Context) {
     fun trimMemory() {
         catGuardPipeline.trimMemory()
         artworkGallery.clear()
+        alarmPhotoVerifier.unload()
+    }
+
+    fun effectiveNowEpochMs(): Long {
+        val wallMs = System.currentTimeMillis()
+        val effSec = effectiveNowEpochSec()
+        return if (kotlin.math.abs(wallMs / 1000L - effSec) <= 2L) wallMs else effSec * 1000L
+    }
+
+    fun morningFocusLockRemainingMs(nowEpochMs: Long = effectiveNowEpochMs()): Long {
+        val snap = _alarmSnapshot.value
+        val bootCount = DirectBootAlarmStore.readBootCount(appContext)
+        val deRem = MorningFocusLockManager.remainingMs(
+            lockState = snap.morningFocusLock,
+            effectiveNowEpochMs = nowEpochMs,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            currentBootCount = bootCount
+        )
+        val ceMirrorRem = (_state.value.postWakeupBlockUntilEpochMs?.let { it - nowEpochMs } ?: 0L)
+            .coerceAtLeast(0L)
+        return maxOf(deRem, ceMirrorRem)
+    }
+
+    fun isAlarmPowerOffGuardActive(): Boolean {
+        val rt = _alarmSnapshot.value.activeRuntime
+        return rt != null && rt.isRingingOrChallenged()
+    }
+
+    fun enterAlarmLockTask(activity: Activity): Boolean =
+        deviceOwnerManager.enterAlarmLockTask(activity, _state.value.setupCompleted)
+
+    fun exitAlarmLockTask(activity: Activity?) {
+        deviceOwnerManager.exitAlarmLockTask(activity)
+    }
+
+    fun refreshAlarmStateFromDisk() {
+        val snap = directBootAlarmStore.load()
+        _alarmSnapshot.value = snap
+        mirrorAlarmSnapshotToCeStoreLocked(snap)
+    }
+
+    private fun mirrorAlarmSnapshotToCeStoreLocked(snap: AlarmStoreSnapshot) {
+        val nowMs = effectiveNowEpochMs()
+        val bootCount = DirectBootAlarmStore.readBootCount(appContext)
+        val lockRem = MorningFocusLockManager.remainingMs(
+            lockState = snap.morningFocusLock,
+            effectiveNowEpochMs = nowMs,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            currentBootCount = bootCount
+        )
+        val effectiveLockUntil = if (lockRem > 0L) snap.morningFocusLock?.activeUntilEpochMs else null
+        val jsonMirror = AlarmStoreJson.encodeSnapshot(snap)
+        synchronized(stateLock) {
+            val cur = _state.value
+            if (cur.alarmStateMirrorJson != jsonMirror || cur.postWakeupBlockUntilEpochMs != effectiveLockUntil) {
+                val updated = cur.copy(
+                    alarmStateMirrorJson = jsonMirror,
+                    postWakeupBlockUntilEpochMs = effectiveLockUntil
+                )
+                store.save(updated)
+                _state.value = updated
+            }
+        }
+    }
+
+    fun upsertAlarm(alarm: GuardianAlarm): AlarmMutationCheck {
+        val nowMs = effectiveNowEpochMs()
+        val wallMs = System.currentTimeMillis()
+        val elapsedMs = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(appContext)
+        val curSnap = directBootAlarmStore.load()
+        val existing = curSnap.alarms.firstOrNull { it.id == alarm.id }
+        if (existing != null) {
+            val check = AlarmLockPolicy.canMutateAlarm(
+                existing = existing,
+                proposed = alarm,
+                activeRuntime = curSnap.activeRuntime,
+                effectiveNowEpochMs = nowMs,
+                rawWallClockMs = wallMs,
+                elapsedRealtimeMs = elapsedMs,
+                currentBootCount = bootCount,
+                monotonicAnchorEpochMs = curSnap.monotonicAnchorEpochMs,
+                monotonicAnchorElapsedMs = curSnap.monotonicAnchorElapsedMs,
+                monotonicAnchorBootCount = curSnap.monotonicAnchorBootCount
+            )
+            if (check is AlarmMutationCheck.Denied) return check
+        }
+
+        val normalizedTrigger = if (alarm.enabled) {
+            AlarmLockPolicy.computeNextTriggerEpochMs(
+                hour = alarm.hour,
+                minute = alarm.minute,
+                repeatDays = alarm.repeatDays,
+                nowEpochMs = nowMs
+            )
+        } else {
+            null
+        }
+        val toSave = alarm.copy(
+            simonSaysConfig = alarm.simonSaysConfig.validated(),
+            nextTriggerEpochMs = normalizedTrigger,
+            dismissedOccurrenceTriggerMs = null,
+            createdAtEpochMs = if (alarm.createdAtEpochMs > 0L) alarm.createdAtEpochMs else nowMs,
+            updatedAtEpochMs = nowMs
+        )
+
+        directBootAlarmStore.mutate { cur ->
+            val nextList = if (cur.alarms.any { it.id == toSave.id }) {
+                cur.alarms.map { if (it.id == toSave.id) toSave else it }
+            } else {
+                cur.alarms + toSave
+            }
+            cur.copy(alarms = nextList.sortedWith(compareBy({ it.hour }, { it.minute }, { it.label })))
+        }
+        val rescheduled = AlarmScheduler.rescheduleAll(appContext, directBootAlarmStore, nowMs)
+        _alarmSnapshot.value = rescheduled
+        mirrorAlarmSnapshotToCeStoreLocked(rescheduled)
+        return AlarmMutationCheck.Allowed
+    }
+
+    fun toggleAlarmEnabled(alarmId: String, enabled: Boolean): AlarmMutationCheck {
+        val nowMs = effectiveNowEpochMs()
+        val wallMs = System.currentTimeMillis()
+        val elapsedMs = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(appContext)
+        val curSnap = directBootAlarmStore.load()
+        val existing = curSnap.alarms.firstOrNull { it.id == alarmId }
+            ?: return AlarmMutationCheck.Denied("Alarm not found")
+        val proposed = existing.copy(enabled = enabled)
+        val check = AlarmLockPolicy.canMutateAlarm(
+            existing = existing,
+            proposed = proposed,
+            activeRuntime = curSnap.activeRuntime,
+            effectiveNowEpochMs = nowMs,
+            rawWallClockMs = wallMs,
+            elapsedRealtimeMs = elapsedMs,
+            currentBootCount = bootCount,
+            monotonicAnchorEpochMs = curSnap.monotonicAnchorEpochMs,
+            monotonicAnchorElapsedMs = curSnap.monotonicAnchorElapsedMs,
+            monotonicAnchorBootCount = curSnap.monotonicAnchorBootCount
+        )
+        if (check is AlarmMutationCheck.Denied) return check
+
+        val triggerMs = if (enabled) {
+            AlarmLockPolicy.computeNextTriggerEpochMs(existing.hour, existing.minute, existing.repeatDays, nowMs)
+        } else {
+            null
+        }
+        directBootAlarmStore.mutate { cur ->
+            cur.copy(
+                alarms = cur.alarms.map {
+                    if (it.id == alarmId) {
+                        it.copy(
+                            enabled = enabled,
+                            nextTriggerEpochMs = triggerMs,
+                            dismissedOccurrenceTriggerMs = null,
+                            updatedAtEpochMs = nowMs
+                        )
+                    } else {
+                        it
+                    }
+                }
+            )
+        }
+        val rescheduled = AlarmScheduler.rescheduleAll(appContext, directBootAlarmStore, nowMs)
+        _alarmSnapshot.value = rescheduled
+        mirrorAlarmSnapshotToCeStoreLocked(rescheduled)
+        return AlarmMutationCheck.Allowed
+    }
+
+    fun deleteAlarm(alarmId: String): AlarmMutationCheck {
+        val nowMs = effectiveNowEpochMs()
+        val wallMs = System.currentTimeMillis()
+        val elapsedMs = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(appContext)
+        val curSnap = directBootAlarmStore.load()
+        val existing = curSnap.alarms.firstOrNull { it.id == alarmId }
+            ?: return AlarmMutationCheck.Denied("Alarm not found")
+        val check = AlarmLockPolicy.canMutateAlarm(
+            existing = existing,
+            proposed = null,
+            activeRuntime = curSnap.activeRuntime,
+            effectiveNowEpochMs = nowMs,
+            rawWallClockMs = wallMs,
+            elapsedRealtimeMs = elapsedMs,
+            currentBootCount = bootCount,
+            monotonicAnchorEpochMs = curSnap.monotonicAnchorEpochMs,
+            monotonicAnchorElapsedMs = curSnap.monotonicAnchorElapsedMs,
+            monotonicAnchorBootCount = curSnap.monotonicAnchorBootCount
+        )
+        if (check is AlarmMutationCheck.Denied) return check
+
+        directBootAlarmStore.mutate { cur ->
+            cur.copy(alarms = cur.alarms.filterNot { it.id == alarmId })
+        }
+        val rescheduled = AlarmScheduler.rescheduleAll(appContext, directBootAlarmStore, nowMs)
+        _alarmSnapshot.value = rescheduled
+        mirrorAlarmSnapshotToCeStoreLocked(rescheduled)
+        return AlarmMutationCheck.Allowed
+    }
+
+    fun setDebugFakeSleepMode(mode: DebugFakeSleepMode) {
+        if (!BuildConfig.DEBUG) return
+        val next = directBootAlarmStore.mutate { cur ->
+            cur.copy(debugFakeSleepMode = mode, debugFakeSleepCalls = 0)
+        }
+        _alarmSnapshot.value = next
+    }
+
+    fun triggerDebugTestAlarm(type: AlarmType = AlarmType.DEFAULT, delayMs: Long = 0L) {
+        if (!BuildConfig.DEBUG) return
+        val nowMs = System.currentTimeMillis()
+        val nowZdt = java.time.Instant.ofEpochMilli(nowMs + delayMs)
+            .atZone(java.time.ZoneId.systemDefault())
+        val testAlarmId = "dev_test_alarm"
+        val testAlarm = GuardianAlarm(
+            id = testAlarmId,
+            label = if (type == AlarmType.IMPORTANT) "Dev Golden Alarm" else "Dev Test Alarm",
+            hour = nowZdt.hour,
+            minute = nowZdt.minute,
+            repeatDays = emptySet(),
+            enabled = true,
+            type = type,
+            simonSaysConfig = SimonSaysConfig.defaultFor(type),
+            requiredPhotoItemKeys = GuardianAlarm.defaultPhotoItemsFor(type),
+            createdAtEpochMs = nowMs,
+            updatedAtEpochMs = nowMs,
+            nextTriggerEpochMs = nowMs + delayMs
+        )
+        directBootAlarmStore.mutate { cur ->
+            val updated = cur.alarms.filterNot { it.id == testAlarmId } + testAlarm
+            cur.copy(alarms = updated, debugFakeSleepCalls = 0)
+        }
+        if (delayMs <= 0L) {
+            val triggerIntent = android.content.Intent(appContext, com.androidguardian.alarm.scheduler.AlarmTriggerReceiver::class.java).apply {
+                action = com.androidguardian.alarm.scheduler.AlarmTriggerReceiver.ACTION_ALARM_FIRE
+                putExtra(com.androidguardian.alarm.scheduler.AlarmTriggerReceiver.EXTRA_ALARM_ID, testAlarmId)
+                putExtra(com.androidguardian.alarm.scheduler.AlarmTriggerReceiver.EXTRA_SCHEDULED_TRIGGER_MS, nowMs)
+            }
+            appContext.sendBroadcast(triggerIntent)
+        } else {
+            val am = appContext.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+            val pi = android.app.PendingIntent.getBroadcast(
+                appContext,
+                "dev_test_fire".hashCode(),
+                android.content.Intent(appContext, com.androidguardian.alarm.scheduler.AlarmTriggerReceiver::class.java).apply {
+                    action = com.androidguardian.alarm.scheduler.AlarmTriggerReceiver.ACTION_ALARM_FIRE
+                    putExtra(com.androidguardian.alarm.scheduler.AlarmTriggerReceiver.EXTRA_ALARM_ID, testAlarmId)
+                    putExtra(com.androidguardian.alarm.scheduler.AlarmTriggerReceiver.EXTRA_SCHEDULED_TRIGGER_MS, nowMs + delayMs)
+                },
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            am?.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, nowMs + delayMs, pi)
+        }
+        refreshAlarmStateFromDisk()
+    }
+
+    fun resetDebugAlarmLocksAndState() {
+        if (!BuildConfig.DEBUG) return
+        AlarmRingingService.sendCommand(appContext, AlarmRingingService.ACTION_FORCE_STOP_DEV)
+        val cleared = directBootAlarmStore.mutate { cur ->
+            cur.copy(
+                activeRuntime = null,
+                morningFocusLock = null,
+                debugFakeSleepCalls = 0
+            )
+        }
+        _alarmSnapshot.value = cleared
+        mirrorAlarmSnapshotToCeStoreLocked(cleared)
+        AlarmNotificationHelper.cancelAlarmStatusNotifications(appContext)
+        AlarmNotificationHelper.cancelMorningFocusNotification(appContext)
+        AlarmScheduler.rescheduleAll(appContext, directBootAlarmStore, System.currentTimeMillis())
+        syncDeviceOwnerEnforcementAsync()
+    }
+
+    fun clearMorningFocusLockIfExpired() {
+        val snap = directBootAlarmStore.load()
+        if (snap.morningFocusLock == null && _state.value.postWakeupBlockUntilEpochMs == null) return
+        if (morningFocusLockRemainingMs() > 0L) return
+        val next = directBootAlarmStore.mutate { cur -> cur.copy(morningFocusLock = null) }
+        _alarmSnapshot.value = next
+        mirrorAlarmSnapshotToCeStoreLocked(next)
+        AlarmNotificationHelper.cancelMorningFocusNotification(appContext)
+        syncDeviceOwnerEnforcementAsync()
     }
 
     fun effectiveNowEpochSec(): Long {
@@ -207,6 +526,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
         synchronized(historyLock) {
             _evalHistory.value = loadEvalHistory()
         }
+        refreshAlarmStateFromDisk()
         refreshDeviceOwnerStatus()
     }
 
@@ -221,12 +541,30 @@ class GuardianRepository private constructor(private val appContext: Context) {
         val proxies = runCatching { youtubeProxyDomains() }.getOrDefault(emptyList())
         val hiddenPaths = runCatching { hiddenDefaultUrlPathsList() }.getOrDefault(emptyList())
         val extraBypass = _youtubeBypassScan.value.autoBlockedPackages
+        val morningLockActive = morningFocusLockRemainingMs(nowEpochSec * 1000L) > 0L
+        val extraMorningPkgs = if (morningLockActive) {
+            MorningFocusLockManager.MORNING_LOCK_PACKAGES
+        } else {
+            emptySet()
+        }
+        val unsuspendMorningPkgs = if (!morningLockActive) {
+            MorningFocusLockManager.computePackagesToUnsuspendOnExpiry(
+                lockState = _alarmSnapshot.value.morningFocusLock,
+                permanentlyBlockedPackages = current.blockedPackages,
+                bypassAutoBlockedPackages = extraBypass
+            )
+        } else {
+            emptySet()
+        }
         val status = deviceOwnerManager.applyEnforcement(
             state = current,
             nowEpochSec = nowEpochSec,
             extraBlockedPackages = extraBypass,
             youtubeProxyDomains = proxies,
-            hiddenDefaultUrlPaths = hiddenPaths
+            hiddenDefaultUrlPaths = hiddenPaths,
+            morningFocusLockActive = morningLockActive,
+            extraMorningLockPackages = extraMorningPkgs,
+            unsuspendMorningLockPackages = unsuspendMorningPkgs
         )
         _deviceOwnerStatus.value = status
         return status
@@ -254,7 +592,15 @@ class GuardianRepository private constructor(private val appContext: Context) {
     fun prepareFastDevUninstall(): Boolean {
         if (!BuildConfig.DEBUG) return false
         val packages = synchronized(stateLock) { _state.value.blockedPackages } +
-            _youtubeBypassScan.value.autoBlockedPackages
+            _youtubeBypassScan.value.autoBlockedPackages +
+            MorningFocusLockManager.MORNING_LOCK_PACKAGES
+        AlarmRingingService.sendCommand(appContext, AlarmRingingService.ACTION_FORCE_STOP_DEV)
+        val clearedSnap = directBootAlarmStore.mutate { cur ->
+            cur.copy(activeRuntime = null, morningFocusLock = null, debugFakeSleepCalls = 0)
+        }
+        _alarmSnapshot.value = clearedSnap
+        AlarmNotificationHelper.cancelAlarmStatusNotifications(appContext)
+        AlarmNotificationHelper.cancelMorningFocusNotification(appContext)
         GuardianDnsVpnService.stopIfRunning(appContext)
         _vpnActive.value = false
         val released = deviceOwnerManager.releaseAllForFastDevUninstall(packages)
@@ -264,7 +610,9 @@ class GuardianRepository private constructor(private val appContext: Context) {
                 setupCompleted = false,
                 pausedUntilEpochSec = pauseUntil,
                 productionLockdownDebugging = false,
-                productionLockdownFactoryReset = false
+                productionLockdownFactoryReset = false,
+                postWakeupBlockUntilEpochMs = null,
+                alarmStateMirrorJson = null
             )
         }
         refreshDeviceOwnerStatus()

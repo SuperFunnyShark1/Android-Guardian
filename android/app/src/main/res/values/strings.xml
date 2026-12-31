@@ -4,4 +4,5 @@
     <string name="accessibility_service_description">Blocks distracting apps when protection is active and enforces your 6-hour Instagram Reels limit. Strictly scoped to guarded apps only.</string>
     <string name="notification_listener_label">Android Guardian YouTube Media Tracker</string>
     <string name="device_admin_description">Enforces tamper-resistant Device Owner protection (uninstall lock, suspended distracting apps, locked Private DNS) when provisioned.</string>
+    <string name="health_connect_rationale_title">Sleep Stage Read Access</string>
 </resources>

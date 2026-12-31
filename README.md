@@ -34,7 +34,17 @@
   - Styled with the **Satoshi** geometric sans-serif typeface (`res/font/satoshi_*.ttf`), pure white outlined screen titles (`OutlinedGuardianText`), and crisp drop-shadowed white typography over animated transparent backgrounds (while Quote passages keep serious serif typography).
   - **Auto (Seasonal)** activates **Halloween** (crimson-violet & pumpkin palette, crescent moon, gliding bats, rising embers, and spooky chime SFX) in **October**, **Christmas** (pine evergreen, Santa crimson & gold palette, falling 6-point snowflakes, twinkling string lights, and sleigh-bell SFX) in **December**, and a **Starry Night** sky (twinkling stars, shooting star, and crystalline harp SFX) in other months.
   - Compact theme selector pill on Overview & Setup lets you switch between **Auto (Seasonal)**, **Default**, **Christmas**, and **Halloween**, and toggle **Theme Sounds** on/off.
-  - **Quote of the Day** (`Daily`) and **Challenge** tabs stay strictly serious and unadorned — never overridden by seasonal colors, animations, particles, or sound effects.
+  - **Quote of the Day** (`Daily`), **Challenge**, and **Alarm Ringing / Alarm Challenge** screens stay strictly serious and unadorned — never overridden by seasonal colors, animations, particles, or sound effects.
+- **Tamper-Resistant Guardian Alarm, Alarm Challenges & Morning Focus Lock**
+  - Supports recurring and one-shot **Default** and **Important (Golden)** alarms with escalating `USAGE_ALARM` audio, Direct-Boot HMAC-sealed persistence (`createDeviceProtectedStorageContext()`), `AlarmManager.setAlarmClock(...)`, and a **20-minute pre-alarm lock window** (`NetClockGuard` + monotonic boot-delta defended).
+  - Schedules deduplicated pre-alarm notifications at **24h, 12h, 6h, and 2h** before trigger, and includes a **single-use 10-minute snooze** (`snoozeUsed` persisted across restarts).
+  - Enforces two alarm-specific challenges in Pitch-Black Obsidian (`#070708`) with a **5-minute resetting inactivity timer** (resets on every interaction; timeout restores full alarm volume & resets the active challenge step):
+    1. **Flashing Grid (Simon Says)**: configurable `3×3` or `4×4` grid, `5–7` tiles, multi-round flow, fresh sequence regeneration on mistake.
+    2. **Photo Verification (`MobileCLIP2-S2` plug-in)**: CameraX capture with centered square crop guide, EXIF rotation fix, front/back flip, flash, 12 pre-seeded challenge items, and a decoupled `PhotoChallengeVerifier` (`OnnxMobileClipPhotoVerifier` + `UnconfiguredMobileClipVerifier` with non-bypassable harder backup Simon Says when the ONNX model is not yet installed — see [docs/MOBILECLIP2_INTEGRATION.md](docs/MOBILECLIP2_INTEGRATION.md)).
+  - Optional **Galaxy Watch 7 Smart Wake** (`GalaxyWatchDetector` + Health Connect `READ_SLEEP`): defers waking during confirmed fresh Stage 3 deep sleep with 2-minute re-checks, 2-consecutive-read exit certainty, Golden `+10 min` deferral, and `45m / 60m` safety caps (immediately waking on schedule when Watch data is unavailable, missing permission, or >10 min stale).
+  - Software power-off defense (`Lock Task Mode` omitting Global Actions when Device Owner is active + scoped Accessibility `AlarmPowerMenuGuard`) plus Direct Boot auto-relaunch recovery after hardware forced reboots.
+  - **Morning Focus Lock (30 min post-wakeup)**: upon alarm dismissal, blocks Instagram & YouTube (plus bypass clients, domains, and Chrome URLs, overriding YouTube's 40m/6h budget and 1-video override) across Accessibility, `MediaSession`, DNS VPN, and Device Owner `setPackagesSuspended`.
+  - Declared alarm permissions: `USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `USE_FULL_SCREEN_INTENT`, `WAKE_LOCK` (held strictly while actively ringing/challenged), `VIBRATE`, `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `CAMERA`, `BLUETOOTH_CONNECT`, and Health Connect `READ_SLEEP` / `READ_HEALTH_DATA_IN_BACKGROUND`.
 
 ---
 
@@ -42,15 +52,17 @@
 
 ```mermaid
 flowchart TD
-    UI["Jetpack Compose UI (MainActivity + 6 Screens)"] --> VM["GuardianViewModel"]
-    VM --> Repo["GuardianRepository (HMAC State + Policy Sync)"]
+    UI["Jetpack Compose UI (MainActivity + 7 Tabs + AlarmRingingActivity)"] --> VM["GuardianViewModel"]
+    VM --> Repo["GuardianRepository (CE HMAC + Direct-Boot Alarm Store)"]
     Repo --> Bridge["UniFFI Kotlin Bridge (guardian_bridge)"]
-    Bridge --> Core["Rust Core (guardian_core: Challenge, YouTube Budget, Rules, HMAC)"]
+    Bridge --> Core["Rust Core (guardian_core: Alarm Policy, Challenge, Budget, Rules, HMAC)"]
     Repo --> CatGuard["MlKitCatGuardPipeline (LRU + SQLite + ML Kit + Lazy ONNX Runtime)"]
-    Acc["GuardianAccessibilityService (App/Browser/Reels/Tamper Guard)"] --> Repo
+    Repo --> AlarmClip["OnnxMobileClipPhotoVerifier (Lazy MobileCLIP2-S2 Adapter)"]
+    AlarmSvc["AlarmScheduler / AlarmRingingService / SmartWake"] --> Repo
+    Acc["GuardianAccessibilityService (App/Browser/Reels/Tamper/PowerMenu Guard)"] --> Repo
     Notif["GuardianNotificationListenerService (Adaptive MediaSession Tracker)"] --> Repo
     VPN["GuardianDnsVpnService (Local DNS-Only NXDOMAIN Sinkhole)"] --> Repo
-    Admin["DeviceOwnerManager & GuardianBootReceiver"] --> Repo
+    Admin["DeviceOwnerManager & GuardianBootReceiver (Direct-Boot Recovery)"] --> Repo
 ```
 
 ---
@@ -59,16 +71,18 @@ flowchart TD
 
 ```text
 .
-├── android/                        # Android Gradle app (Kotlin 2.1, Jetpack Compose, AGP 8.7.3)
+├── android/                        # Android Gradle app (Kotlin 2.1, Jetpack Compose, AGP 8.9.1)
 │   └── app/src/
 │       ├── main/
 │       │   ├── assets/             # rules.toml, tokenizer.json, challenges.json, manifests
-│       │   │                       # (audio/*.ogg, artworks/*.webp, models/*.onnx synced locally)
+│       │   │                       # (audio/*.ogg, artworks/*.webp, models/*.onnx, mobileclip2/*.onnx gitignored)
 │       │   ├── java/com/androidguardian/
+│       │   │   ├── alarm/          # Direct-Boot store, Simon Says, CameraX + MobileCLIP2 verifier,
+│       │   │   │                   # Galaxy Watch 7 / Health Connect SmartWake, Morning Focus Lock
 │       │   │   ├── challenge/      # Cloze recall, step-gate, HMAC external proof stub
 │       │   │   ├── data/           # HMAC GuardianStateStore, GuardianRepository, ArtworkGalleryManager
 │       │   │   ├── service/        # Accessibility, MediaSession, DNS VPN, Device Owner, Anti-Bypass
-│       │   │   ├── ui/             # GuardianViewModel, 6 Compose screens, Themes & GuardianIcons
+│       │   │   ├── ui/             # GuardianViewModel, 7 Compose screens, Themes & GuardianIcons
 │       │   │   └── youtube/        # InnerTubeClient, MlKitCatGuardPipeline, OnnxCatGuardClassifier, SQLite cache
 │       │   └── jniLibs/            # Compiled arm64-v8a & x86_64 libguardian_bridge.so (gitignored)
 │       ├── test/                   # JVM unit tests
@@ -89,7 +103,7 @@ flowchart TD
 
 - **Android Studio / SDK** (API 36 platform, NDK `29.x`, JDK 17+)
 - **Rust toolchain** (`cargo`, `rustup` targets `aarch64-linux-android` & `x86_64-linux-android`) and `cargo-ndk`
-- **(Optional)** Local asset pack synced into `android/app/src/main/assets/{audio,artworks,models}` via `scripts/sync_assets.ps1` (large `.onnx` models, `.ogg` clips, and compiled `.so` artifacts are gitignored)
+- **(Optional)** Local asset pack synced into `android/app/src/main/assets/{audio,artworks,models}` via `scripts/sync_assets.ps1` (large `.onnx` models, `.ogg` clips, and compiled `.so` artifacts are gitignored); see [docs/MOBILECLIP2_INTEGRATION.md](docs/MOBILECLIP2_INTEGRATION.md) for dropping in `mobileclip2_s2_visual.onnx`.
 
 ### 1. Sync Large Local Assets (Optional)
 

@@ -787,6 +787,18 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -802,6 +814,18 @@ internal interface UniffiLib : Library {
         
     }
 
+    fun uniffi_guardian_bridge_fn_func_alarm_cancel_lock_window_ms(uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    fun uniffi_guardian_bridge_fn_func_alarm_compute_reminder_slots_json(`nextTriggerEpochMs`: Long,`effectiveNowEpochMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_guardian_bridge_fn_func_alarm_is_modification_locked(`nextTriggerEpochMs`: Long,`effectiveNowEpochMs`: Long,`runtimeActive`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    fun uniffi_guardian_bridge_fn_func_alarm_is_post_wakeup_block_active(`blockUntilEpochMs`: Long,`effectiveNowEpochMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    fun uniffi_guardian_bridge_fn_func_alarm_post_wakeup_block_ms(uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    fun uniffi_guardian_bridge_fn_func_alarm_post_wakeup_remaining_ms(`blockUntilEpochMs`: Long,`effectiveNowEpochMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     fun uniffi_guardian_bridge_fn_func_bridge_version(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_catguard_classify_video(`rulesToml`: RustBuffer.ByValue,`videoId`: RustBuffer.ByValue,`channelId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`detectedLanguage`: RustBuffer.ByValue,`translatedTitle`: RustBuffer.ByValue,`translatedDescription`: RustBuffer.ByValue,`decisionThreshold`: Float,uniffi_out_err: UniffiRustCallStatus, 
@@ -990,6 +1014,18 @@ internal interface UniffiLib : Library {
     ): Unit
     fun ffi_guardian_bridge_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_guardian_bridge_checksum_func_alarm_cancel_lock_window_ms(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_alarm_compute_reminder_slots_json(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_alarm_is_modification_locked(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_alarm_is_post_wakeup_block_active(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_alarm_post_wakeup_block_ms(
+    ): Short
+    fun uniffi_guardian_bridge_checksum_func_alarm_post_wakeup_remaining_ms(
+    ): Short
     fun uniffi_guardian_bridge_checksum_func_bridge_version(
     ): Short
     fun uniffi_guardian_bridge_checksum_func_catguard_classify_video(
@@ -1083,6 +1119,24 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
+    if (lib.uniffi_guardian_bridge_checksum_func_alarm_cancel_lock_window_ms() != 24217.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_alarm_compute_reminder_slots_json() != 7270.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_alarm_is_modification_locked() != 47153.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_alarm_is_post_wakeup_block_active() != 8519.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_alarm_post_wakeup_block_ms() != 42038.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_alarm_post_wakeup_remaining_ms() != 49511.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_guardian_bridge_checksum_func_bridge_version() != 626.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1779,7 +1833,61 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
             FfiConverterString.write(it, buf)
         }
     }
-} fun `bridgeVersion`(): kotlin.String {
+} fun `alarmCancelLockWindowMs`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_alarm_cancel_lock_window_ms(
+        _status)
+}
+    )
+    }
+    
+ fun `alarmComputeReminderSlotsJson`(`nextTriggerEpochMs`: kotlin.ULong, `effectiveNowEpochMs`: kotlin.ULong): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_alarm_compute_reminder_slots_json(
+        FfiConverterULong.lower(`nextTriggerEpochMs`),FfiConverterULong.lower(`effectiveNowEpochMs`),_status)
+}
+    )
+    }
+    
+ fun `alarmIsModificationLocked`(`nextTriggerEpochMs`: kotlin.ULong, `effectiveNowEpochMs`: kotlin.ULong, `runtimeActive`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_alarm_is_modification_locked(
+        FfiConverterULong.lower(`nextTriggerEpochMs`),FfiConverterULong.lower(`effectiveNowEpochMs`),FfiConverterBoolean.lower(`runtimeActive`),_status)
+}
+    )
+    }
+    
+ fun `alarmIsPostWakeupBlockActive`(`blockUntilEpochMs`: kotlin.ULong, `effectiveNowEpochMs`: kotlin.ULong): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_alarm_is_post_wakeup_block_active(
+        FfiConverterULong.lower(`blockUntilEpochMs`),FfiConverterULong.lower(`effectiveNowEpochMs`),_status)
+}
+    )
+    }
+    
+ fun `alarmPostWakeupBlockMs`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_alarm_post_wakeup_block_ms(
+        _status)
+}
+    )
+    }
+    
+ fun `alarmPostWakeupRemainingMs`(`blockUntilEpochMs`: kotlin.ULong, `effectiveNowEpochMs`: kotlin.ULong): kotlin.ULong {
+            return FfiConverterULong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_alarm_post_wakeup_remaining_ms(
+        FfiConverterULong.lower(`blockUntilEpochMs`),FfiConverterULong.lower(`effectiveNowEpochMs`),_status)
+}
+    )
+    }
+    
+ fun `bridgeVersion`(): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_bridge_version(

@@ -115,6 +115,12 @@ dependencies {
     implementation(libs.mlkit.translate)
     implementation(libs.media3.exoplayer)
     implementation(libs.onnxruntime.android)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.androidx.exifinterface)
+    implementation(libs.androidx.health.connect)
 
     // UniFFI Kotlin runtime dependency (JNA AAR)
     implementation("${libs.jna.get()}@aar")

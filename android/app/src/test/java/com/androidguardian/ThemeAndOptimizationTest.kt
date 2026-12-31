@@ -82,13 +82,14 @@ class ThemeAndOptimizationTest {
             )
         }
 
-        // Fx strictly allowed on Overview(0), Blocklist(2), YT/Reels(4), Setup(5); disallowed on Daily(1), Challenge(3)
+        // Fx strictly allowed on Overview(0), Blocklist(2), YT/Reels(4), Setup(5), Alarms(6); disallowed on Daily(1), Challenge(3)
         assertTrue(isThemeFxAllowedForTab(0))
         assertFalse(isThemeFxAllowedForTab(1))
         assertTrue(isThemeFxAllowedForTab(2))
         assertFalse(isThemeFxAllowedForTab(3))
         assertTrue(isThemeFxAllowedForTab(4))
         assertTrue(isThemeFxAllowedForTab(5))
+        assertTrue(isThemeFxAllowedForTab(6))
 
         // Non-sanctuary tabs apply seasonal theme cleanly
         assertEquals(
@@ -163,7 +164,7 @@ class ThemeAndOptimizationTest {
 
     @Test
     fun defaultThemeDisablesTouchFxAndSoundsWhileSeasonalThemesKeepThem() {
-        for (tab in 0..5) {
+        for (tab in listOf(0, 1, 2, 3, 4, 5, 6)) {
             assertFalse(
                 "Tab $tab must disable touch FX/sounds under DEFAULT theme",
                 isTouchFxAllowed(tab, ResolvedAppTheme.DEFAULT)
@@ -173,6 +174,7 @@ class ThemeAndOptimizationTest {
         assertTrue(isThemeFxAllowedForTab(2))
         assertTrue(isThemeFxAllowedForTab(4))
         assertTrue(isThemeFxAllowedForTab(5))
+        assertTrue(isThemeFxAllowedForTab(6))
 
         for (seasonal in listOf(ResolvedAppTheme.CHRISTMAS, ResolvedAppTheme.HALLOWEEN)) {
             assertTrue(isTouchFxAllowed(0, seasonal))
@@ -181,6 +183,7 @@ class ThemeAndOptimizationTest {
             assertFalse(isTouchFxAllowed(3, seasonal))
             assertTrue(isTouchFxAllowed(4, seasonal))
             assertTrue(isTouchFxAllowed(5, seasonal))
+            assertTrue(isTouchFxAllowed(6, seasonal))
         }
 
         class FakeSoundPlayer : ThemeSoundPlayer {
