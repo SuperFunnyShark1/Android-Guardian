@@ -380,38 +380,61 @@ pub fn qotd_quote_json(
     serde_json::to_string(&val).map_err(err_internal)
 }
 
+fn parse_protected_action(
+    action_kind: &str,
+    target_value: String,
+) -> Result<ProtectedAction, GuardianBridgeError> {
+    match action_kind.trim().to_ascii_lowercase().as_str() {
+        "pause" => {
+            let mins = target_value.trim().parse::<u32>().unwrap_or(15);
+            Ok(ProtectedAction::Pause { minutes: mins })
+        }
+        "remove_domain" | "remove_package" => Ok(ProtectedAction::RemoveDomain {
+            domain: target_value,
+        }),
+        "remove_keyword" => Ok(ProtectedAction::RemoveKeyword {
+            keyword: target_value,
+        }),
+        "remove_url_path" => Ok(ProtectedAction::RemoveUrlPath {
+            url_path: target_value,
+        }),
+        "disable_youtube_guard" => Ok(ProtectedAction::DisableYoutubeGuard),
+        "alarm_photo_skip" => Ok(ProtectedAction::AlarmPhotoSkip),
+        "uninstall" => Ok(ProtectedAction::Uninstall),
+        other => Err(err_invalid(format!(
+            "Unsupported challenge action kind '{other}'"
+        ))),
+    }
+}
+
 #[uniffi::export]
 pub fn challenge_start_session_json(
     action_kind: String,
     target_value: String,
     now_secs: u64,
 ) -> Result<String, GuardianBridgeError> {
-    let action = match action_kind.trim().to_ascii_lowercase().as_str() {
-        "pause" => {
-            let mins = target_value.trim().parse::<u32>().unwrap_or(15);
-            ProtectedAction::Pause { minutes: mins }
-        }
-        "remove_domain" | "remove_package" => ProtectedAction::RemoveDomain {
-            domain: target_value,
-        },
-        "remove_keyword" => ProtectedAction::RemoveKeyword {
-            keyword: target_value,
-        },
-        "remove_url_path" => ProtectedAction::RemoveUrlPath {
-            url_path: target_value,
-        },
-        "disable_youtube_guard" => ProtectedAction::DisableYoutubeGuard,
-        "uninstall" => ProtectedAction::Uninstall,
-        other => {
-            return Err(err_invalid(format!(
-                "Unsupported challenge action kind '{other}'"
-            )))
-        }
-    };
+    let action = parse_protected_action(&action_kind, target_value)?;
     let mut mgr = challenge_manager()
         .lock()
         .map_err(|_| err_internal("challenge manager lock poisoned"))?;
     let view = mgr.start_session_at(action, now_secs).map_err(err_state)?;
+    serde_json::to_string(&view).map_err(err_internal)
+}
+
+#[uniffi::export]
+pub fn challenge_start_exact_quote_session_json(
+    action_kind: String,
+    target_value: String,
+    quote_count: u32,
+    now_secs: u64,
+) -> Result<String, GuardianBridgeError> {
+    let action = parse_protected_action(&action_kind, target_value)?;
+    let mut mgr = challenge_manager()
+        .lock()
+        .map_err(|_| err_internal("challenge manager lock poisoned"))?;
+    let view = mgr
+        .start_exact_count_session_at(action, quote_count.max(1) as usize, now_secs)
+        .map_err(err_state)?;
     serde_json::to_string(&view).map_err(err_internal)
 }
 

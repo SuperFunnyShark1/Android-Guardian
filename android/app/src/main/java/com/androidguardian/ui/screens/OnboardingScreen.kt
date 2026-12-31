@@ -72,14 +72,12 @@ fun OnboardingScreen(
     onActivateTamperGuard: () -> Unit = {},
     onSetProductionLockdownDebugging: (Boolean) -> Unit = {},
     onSetProductionLockdownFactoryReset: (Boolean) -> Unit = {},
-    onRequestPauseProtection: () -> Unit = {},
     onRequestReleaseDeviceOwner: () -> Unit = {},
     onPrepareFastDevUninstall: () -> Boolean = { false }
 ) {
     val context = LocalContext.current
     val semantics = LocalGuardianColors.current
     val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
-    val isPaused = state.isPaused(nowEpochSec)
     val tamperGuardActive = state.isTamperGuardActive(nowEpochSec)
 
     Column(
@@ -129,11 +127,7 @@ fun OnboardingScreen(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = when {
-                            tamperGuardActive -> "Tamper Guard Active"
-                            state.setupCompleted && isPaused -> "Tamper Guard Paused"
-                            else -> "Setup Mode (Tamper Blocking Off)"
-                        },
+                        text = if (tamperGuardActive) "Tamper Guard Active" else "Setup Mode (Tamper Blocking Off)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = if (tamperGuardActive) semantics.success else semantics.accent
@@ -147,13 +141,10 @@ fun OnboardingScreen(
                 )
 
                 Text(
-                    text = when {
-                        tamperGuardActive ->
-                            "Settings tamper blocking is armed and protecting Accessibility, Notification Access, Battery, Private DNS, and App Info. Use Challenge-gated Pause if you need to change Settings."
-                        state.setupCompleted && isPaused ->
-                            "Protection is temporarily paused. Settings tamper blocking will re-arm automatically when the pause expires."
-                        else ->
-                            "Settings tamper blocking stays OFF until all 4 steps below are completed and verified, so you can open Battery and Private DNS settings freely."
+                    text = if (tamperGuardActive) {
+                        "Settings tamper blocking is permanently armed across Accessibility, Notification Access, Battery, Private DNS, and App Info (even while YouTube & Reels are paused)."
+                    } else {
+                        "Settings tamper blocking stays OFF until all 4 steps below are completed and verified, so you can open Battery and Private DNS settings freely."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -399,9 +390,7 @@ fun OnboardingScreen(
                     text = if (deviceOwnerStatus.isDeviceOwner && !deviceOwnerStatus.isAdminActive) {
                         "Device Owner record exists but admin component is inactive — re-activate via ADB."
                     } else if (deviceOwnerStatus.isDeviceOwner) {
-                        if (isPaused) {
-                            "Device Owner active — enforcement temporarily paused."
-                        } else if (!state.setupCompleted) {
+                        if (!state.setupCompleted) {
                             "Device Owner active — App Controls remain unlocked until all 4 setup steps are verified."
                         } else {
                             "Tamper-resistant OS enforcement is active."
@@ -430,7 +419,6 @@ fun OnboardingScreen(
                     )
                 )
                 if (deviceOwnerStatus.isDeviceOwner &&
-                    !isPaused &&
                     deviceOwnerStatus.lastPrivateDnsResultCode != null &&
                     deviceOwnerStatus.lastPrivateDnsResultCode != 0
                 ) {
@@ -442,7 +430,7 @@ fun OnboardingScreen(
                 }
                 EnforcementRow(
                     "Blocked Apps OS-Suspended (${deviceOwnerStatus.suspendedPackagesCount} installed)",
-                    deviceOwnerStatus.isDeviceOwner && !isPaused
+                    deviceOwnerStatus.isDeviceOwner
                 )
                 EnforcementRow(
                     "Chrome URLBlocklist (${deviceOwnerStatus.chromeBlockedDomainsCount} rules)",
@@ -457,16 +445,6 @@ fun OnboardingScreen(
                     "Accessibility Self-Heal (WRITE_SECURE_SETTINGS)",
                     deviceOwnerStatus.writeSecureSettingsGranted
                 )
-
-                if (!isPaused) {
-                    OutlinedButton(
-                        onClick = onRequestPauseProtection,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Temporarily Pause Protection (15m — Challenge-gated)")
-                    }
-                }
 
                 if (deviceOwnerStatus.isDeviceOwner) {
                     Button(

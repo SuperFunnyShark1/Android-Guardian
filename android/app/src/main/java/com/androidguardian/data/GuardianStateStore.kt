@@ -53,8 +53,8 @@ data class GuardianState(
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
 
-    fun isTamperGuardActive(nowEpochSec: Long): Boolean =
-        setupCompleted && !isPaused(nowEpochSec)
+    fun isTamperGuardActive(@Suppress("UNUSED_PARAMETER") nowEpochSec: Long): Boolean =
+        setupCompleted
 
     fun reelsStatusAt(nowEpochSec: Long): ReelsWindowStatus {
         val start = reelsWindowStartedAtEpochSec

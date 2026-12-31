@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const ALARM_CANCEL_LOCK_WINDOW_MS: u64 = 20 * 60 * 1_000;
-pub const ALARM_CHALLENGE_IDLE_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
+pub const ALARM_CHALLENGE_IDLE_TIMEOUT_MS: u64 = 2 * 60 * 1_000;
 pub const ALARM_SNOOZE_DURATION_MS: u64 = 10 * 60 * 1_000;
 pub const ALARM_IMPORTANT_DEEP_SLEEP_EXTRA_MS: u64 = 10 * 60 * 1_000;
 pub const ALARM_POST_WAKEUP_BLOCK_MS: u64 = 30 * 60 * 1_000;

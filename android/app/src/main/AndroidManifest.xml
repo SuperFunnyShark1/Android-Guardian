@@ -152,7 +152,8 @@
             android:exported="false"
             android:launchMode="singleInstance"
             android:showWhenLocked="true"
-            android:turnScreenOn="true" />
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".alarm.sleep.HealthConnectRationaleActivity"

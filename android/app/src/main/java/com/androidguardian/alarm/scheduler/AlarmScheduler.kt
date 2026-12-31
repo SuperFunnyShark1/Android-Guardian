@@ -19,6 +19,7 @@ import kotlin.random.Random
 object AlarmScheduler {
     private const val DE_PREFS_NAME = "guardian_alarm_scheduler_de"
     private const val KEY_TRACKED_PI_KEYS = "tracked_pi_keys"
+    private const val KEY_WAKEUP_CHECK = "wakeup_check"
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
@@ -30,15 +31,19 @@ object AlarmScheduler {
     }
 
     fun resolvePhotoItemsForAlarm(alarm: GuardianAlarm, rng: Random = Random.Default): List<String> {
+        val pool = PhotoChallengeCatalog.ALARM_POOL_KEYS
         if (!alarm.randomizePhotoItems) {
-            val clean = alarm.requiredPhotoItemKeys.filter { PhotoChallengeCatalog.find(it) != null }
-            return if (clean.isNotEmpty()) clean else GuardianAlarm.defaultPhotoItemsFor(alarm.type)
+            val clean = alarm.requiredPhotoItemKeys
+                .map { it.trim().lowercase() }
+                .filter { it in pool }
+                .distinct()
+            if (clean.size >= 2) return clean.take(2)
+            val needed = (2 - clean.size).coerceAtLeast(0)
+            val extras = pool.filterNot { it in clean }.shuffled(rng).take(needed)
+            return clean + extras
         }
-        val count = alarm.randomPhotoCount.coerceIn(1, 3)
-        return PhotoChallengeCatalog.ALL_ITEMS
-            .map { it.key }
-            .shuffled(rng)
-            .take(count)
+        val count = alarm.randomPhotoCount.coerceIn(2, pool.size)
+        return pool.shuffled(rng).take(count)
     }
 
     fun rescheduleAll(
@@ -151,6 +156,13 @@ object AlarmScheduler {
                 scheduleExactOrAllowIdle(am, context, unlockAt, pi)
                 trackedKeys.add(lockKey)
             }
+
+            val pendingCheck = updatedSnapshot.pendingWakeUpCheck
+            if (pendingCheck != null && pendingCheck.fireAtEpochMs > nowEpochMs) {
+                val pi = buildWakeUpCheckPendingIntent(context, pendingCheck)
+                scheduleAlarmClock(context, am, pendingCheck.fireAtEpochMs, pi)
+                trackedKeys.add(KEY_WAKEUP_CHECK)
+            }
         }
 
         saveTrackedKeys(context, trackedKeys)
@@ -205,6 +217,16 @@ object AlarmScheduler {
         val pi = buildMorningLockExpiredPendingIntent(context, lockKey)
         scheduleExactOrAllowIdle(am, context, unlockAtEpochMs, pi)
         addTrackedKey(context, lockKey)
+    }
+
+    fun scheduleWakeUpCheck(
+        context: Context,
+        pending: com.androidguardian.alarm.model.PendingWakeUpCheck
+    ) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pi = buildWakeUpCheckPendingIntent(context, pending)
+        scheduleAlarmClock(context, am, pending.fireAtEpochMs, pi)
+        addTrackedKey(context, KEY_WAKEUP_CHECK)
     }
 
     private fun scheduleAlarmClock(
@@ -306,6 +328,23 @@ object AlarmScheduler {
         )
     }
 
+    private fun buildWakeUpCheckPendingIntent(
+        context: Context,
+        pending: com.androidguardian.alarm.model.PendingWakeUpCheck
+    ): PendingIntent {
+        val intent = Intent(context, AlarmTriggerReceiver::class.java).apply {
+            action = AlarmTriggerReceiver.ACTION_WAKEUP_CHECK_FIRE
+            putExtra(AlarmTriggerReceiver.EXTRA_ALARM_ID, pending.alarmId)
+            putExtra(AlarmTriggerReceiver.EXTRA_ALARM_LABEL, pending.alarmLabel)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            KEY_WAKEUP_CHECK.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun cancelAllTrackedPendingIntents(context: Context, am: AlarmManager?) {
         val prefs = context.createDeviceProtectedStorageContext()
             .getSharedPreferences(DE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -317,6 +356,7 @@ object AlarmScheduler {
                     key.startsWith("recheck:") -> AlarmTriggerReceiver.ACTION_DEEP_SLEEP_RECHECK
                     key.startsWith("rem:") -> AlarmTriggerReceiver.ACTION_PRE_ALARM_REMINDER
                     key == "morning_lock_expire" -> AlarmTriggerReceiver.ACTION_MORNING_LOCK_EXPIRED
+                    key == KEY_WAKEUP_CHECK -> AlarmTriggerReceiver.ACTION_WAKEUP_CHECK_FIRE
                     else -> continue
                 }
                 val pi = PendingIntent.getBroadcast(

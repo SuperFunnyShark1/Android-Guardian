@@ -75,6 +75,7 @@ fun DashboardScreen(
     onSelectThemePreference: (AppThemePreference) -> Unit = {},
     onToggleThemeSound: (Boolean) -> Unit = {},
     onRequestPause: () -> Unit,
+    onResumeNow: () -> Unit = {},
     onActivateOverride: (String) -> Unit,
     onOpenYoutubeHistory: () -> Unit
 ) {
@@ -217,21 +218,21 @@ fun DashboardScreen(
                         tint = if (isPaused) semantics.accent else semantics.success
                     )
                     Text(
-                        text = if (isPaused) "Protection Paused" else "Protection Active",
+                        text = if (isPaused) "YouTube & Reels Paused" else "Protection Active",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
                 Text(
                     text = if (isPaused) {
                         val remSecs = ((state.pausedUntilEpochSec ?: nowEpochSec) - nowEpochSec).coerceAtLeast(0L)
-                        "Resumes in ${formatMmSs(remSecs)}."
+                        "YouTube & Reels resume in ${formatMmSs(remSecs)}. Adult DNS filter, blocked sites/apps, Tamper Guard & blocked Instagram profiles remain active."
                     } else {
                         val listenerLabel = when {
                             notificationListenerConnected -> "YT tracker connected"
                             notificationAccessGranted -> "YT tracker binding..."
                             else -> "YT tracker needs permission"
                         }
-                        "App blocker, YouTube budget, and Reels guard active ($listenerLabel)."
+                        "App blocker, Adult filter, blocked Instagram profiles, YouTube budget & Reels guard active ($listenerLabel). Pause temporarily unlocks YouTube & Instagram Reels only (3 photos + 4 quotes, or 7 quotes if photos skipped)."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -241,7 +242,14 @@ fun DashboardScreen(
                         onClick = onRequestPause,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
                     ) {
-                        Text("Pause 15 min (Challenge-gated)")
+                        Text("Pause YouTube & Reels (15 min)")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onResumeNow,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.success)
+                    ) {
+                        Text("Resume Now")
                     }
                 }
             }

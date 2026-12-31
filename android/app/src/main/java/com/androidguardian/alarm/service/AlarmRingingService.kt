@@ -23,14 +23,19 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.androidguardian.BuildConfig
+import com.androidguardian.alarm.challenge.AlarmChallengeSoundSynth
 import com.androidguardian.alarm.challenge.InactivityTimerController
+import com.androidguardian.alarm.challenge.photo.PhotoChallengeCatalog
 import com.androidguardian.alarm.data.AlarmLockPolicy
 import com.androidguardian.alarm.data.DirectBootAlarmStore
 import com.androidguardian.alarm.data.MorningFocusLockManager
+import com.androidguardian.alarm.model.ActiveAlarmRuntime
 import com.androidguardian.alarm.model.AlarmAudioProfile
 import com.androidguardian.alarm.model.AlarmConstants
 import com.androidguardian.alarm.model.AlarmRuntimePhase
 import com.androidguardian.alarm.model.AlarmType
+import com.androidguardian.alarm.model.PendingWakeUpCheck
+import com.androidguardian.alarm.model.SimonSaysConfig
 import com.androidguardian.alarm.scheduler.AlarmNotificationHelper
 import com.androidguardian.alarm.scheduler.AlarmScheduler
 import com.androidguardian.alarm.ui.AlarmRingingActivity
@@ -43,16 +48,19 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Foreground service driving alarm audio (`USAGE_ALARM`), vibration, a strictly scoped
- * WakeLock (held ONLY while ringing/challenged, never idle), and the 5-minute challenge
- * inactivity watchdog.
+ * WakeLock (held ONLY while ringing/challenged, never idle), the 2-minute challenge
+ * inactivity watchdog, and the optional 15-minute Still-Awake check with 3-minute confirm window.
  */
 class AlarmRingingService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var store: DirectBootAlarmStore
     private val inactivityTimer = InactivityTimerController()
+    private val wakeUpCheckTimer = InactivityTimerController(AlarmConstants.WAKEUP_CHECK_CONFIRM_WINDOW_MS)
+    private val wakeUpCheckSynth by lazy { AlarmChallengeSoundSynth() }
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaPlayer: MediaPlayer? = null
@@ -63,7 +71,6 @@ class AlarmRingingService : Service() {
     private var escalationJob: Job? = null
     private var watchdogJob: Job? = null
     private var savedAlarmVolume: Int? = null
-    private var audioDucked: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -85,9 +92,14 @@ class AlarmRingingService : Service() {
             ACTION_START_RINGING -> handleStartRinging(intent)
             ACTION_START_CHALLENGE -> handleStartChallenge()
             ACTION_USER_INTERACTION -> handleUserInteraction()
+            ACTION_ADVANCE_TO_SOUND_ORDER -> handleAdvanceToSoundOrder()
             ACTION_ADVANCE_TO_PHOTO -> handleAdvanceToPhoto()
+            ACTION_UPDATE_PHOTO_ITEMS -> handleUpdatePhotoItems(intent)
+            ACTION_SKIP_PHOTO_TO_QUOTES -> handleSkipPhotoToQuotes(intent)
             ACTION_SNOOZE -> handleSnooze()
             ACTION_DISMISS_AFTER_CHALLENGE -> handleDismissAfterChallenge()
+            ACTION_START_WAKEUP_CHECK -> handleStartWakeUpCheck(intent)
+            ACTION_CONFIRM_WAKEUP_CHECK -> handleConfirmWakeUpCheck()
             ACTION_FORCE_STOP_DEV -> handleForceStopDev()
         }
         return START_STICKY
@@ -97,19 +109,32 @@ class AlarmRingingService : Service() {
         val snapshot = store.load()
         val requestedId = intent?.getStringExtra(EXTRA_ALARM_ID)
         val requestedInstance = intent?.getStringExtra(EXTRA_ALARM_INSTANCE_ID)
-        val alarm = snapshot.alarms.firstOrNull { it.id == (requestedId ?: snapshot.activeRuntime?.alarmId) }
+        val currentRt = snapshot.activeRuntime
 
+        if (currentRt != null && currentRt.phase == AlarmRuntimePhase.WAKEUP_CHECK_CONFIRM) {
+            handleStartWakeUpCheck(
+                Intent().apply {
+                    putExtra(EXTRA_ALARM_ID, currentRt.alarmId)
+                    putExtra(EXTRA_ALARM_LABEL, currentRt.alarmLabel)
+                    putExtra(EXTRA_RESUME_EXISTING, true)
+                }
+            )
+            return
+        }
+
+        val alarm = snapshot.alarms.firstOrNull { it.id == (requestedId ?: currentRt?.alarmId) }
         val nowMs = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val bootCount = DirectBootAlarmStore.readBootCount(this)
 
-        val currentRt = snapshot.activeRuntime
         val activeRt = if (currentRt != null && currentRt.isActive() &&
             (requestedId == null || currentRt.alarmId == requestedId)
         ) {
             val resumedPhase = when (currentRt.phase) {
                 AlarmRuntimePhase.IN_CHALLENGE_SIMON,
-                AlarmRuntimePhase.IN_CHALLENGE_PHOTO -> currentRt.phase
+                AlarmRuntimePhase.IN_CHALLENGE_SOUND_ORDER,
+                AlarmRuntimePhase.IN_CHALLENGE_PHOTO,
+                AlarmRuntimePhase.IN_CHALLENGE_QUOTE_FALLBACK -> currentRt.phase
                 else -> AlarmRuntimePhase.RINGING
             }
             currentRt.copy(
@@ -118,7 +143,7 @@ class AlarmRingingService : Service() {
             )
         } else if (alarm != null) {
             val trig = alarm.nextTriggerEpochMs ?: nowMs
-            com.androidguardian.alarm.model.ActiveAlarmRuntime(
+            ActiveAlarmRuntime(
                 alarmId = alarm.id,
                 alarmInstanceId = requestedInstance ?: "${alarm.id}:$trig",
                 alarmLabel = alarm.label,
@@ -161,10 +186,9 @@ class AlarmRingingService : Service() {
 
         acquireRingingWakeLock()
         val profile = alarm?.audioProfile ?: AlarmAudioProfile()
-        audioDucked = activeRt.isInChallenge()
-        startAlarmAudioAndVibration(profile, ducked = audioDucked)
-
         if (activeRt.isInChallenge()) {
+            // Audio and vibration MUST remain completely stopped once challenge is in progress
+            stopAlarmAudioAndVibrationOnly()
             if (activeRt.challengeDeadlineEpochMs > 0L) {
                 inactivityTimer.restore(
                     deadlineEpochMs = activeRt.challengeDeadlineEpochMs,
@@ -177,6 +201,7 @@ class AlarmRingingService : Service() {
                 inactivityTimer.reset(nowMs, nowElapsed, bootCount)
             }
         } else {
+            startMainAlarmAudioAndEscalation(profile)
             inactivityTimer.reset(nowMs, nowElapsed, bootCount)
         }
         startWatchdogLoop()
@@ -205,8 +230,8 @@ class AlarmRingingService : Service() {
             )
         }
         if (updated.activeRuntime != null) {
-            setAudioDucked(true)
-            stopVibration()
+            // Completely stop alarm sound & vibration once the user accepts the challenge
+            stopAlarmAudioAndVibrationOnly()
             startWatchdogLoop()
             notifyStateChanged()
         }
@@ -234,7 +259,40 @@ class AlarmRingingService : Service() {
                 )
             )
         }
-        setAudioDucked(true)
+        notifyStateChanged()
+    }
+
+    private fun handleAdvanceToSoundOrder() {
+        val nowMs = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(this)
+
+        inactivityTimer.onUserInteraction(nowMs, nowElapsed, bootCount)
+        store.mutate { cur ->
+            val curRt = cur.activeRuntime ?: return@mutate cur
+            cur.copy(
+                activeRuntime = curRt.copy(
+                    phase = AlarmRuntimePhase.IN_CHALLENGE_SOUND_ORDER,
+                    lastInteractionEpochMs = nowMs,
+                    lastInteractionElapsedMs = nowElapsed,
+                    challengeDeadlineEpochMs = inactivityTimer.deadlineEpochMs,
+                    challengeDeadlineElapsedMs = inactivityTimer.deadlineElapsedMs,
+                    bootCount = bootCount
+                )
+            )
+        }
+        // Ensure STREAM_ALARM is at least moderately audible so 4-Sound Order cues can be heard
+        audioManager?.let { am ->
+            runCatching {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                val curVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                val floor = (maxVol / 3).coerceIn(1, maxVol)
+                if (curVol < floor) {
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, floor, 0)
+                }
+            }
+        }
+        stopAlarmAudioAndVibrationOnly()
         notifyStateChanged()
     }
 
@@ -246,9 +304,14 @@ class AlarmRingingService : Service() {
         inactivityTimer.onUserInteraction(nowMs, nowElapsed, bootCount)
         store.mutate { cur ->
             val curRt = cur.activeRuntime ?: return@mutate cur
+            val validPhotos = curRt.resolvedPhotoItemKeys
+                .filter { it in PhotoChallengeCatalog.ALARM_POOL_KEYS }
+                .distinct()
+                .ifEmpty { PhotoChallengeCatalog.pickRandomAlarmItems(2) }
             cur.copy(
                 activeRuntime = curRt.copy(
                     phase = AlarmRuntimePhase.IN_CHALLENGE_PHOTO,
+                    resolvedPhotoItemKeys = validPhotos,
                     lastInteractionEpochMs = nowMs,
                     lastInteractionElapsedMs = nowElapsed,
                     challengeDeadlineEpochMs = inactivityTimer.deadlineEpochMs,
@@ -257,7 +320,64 @@ class AlarmRingingService : Service() {
                 )
             )
         }
-        setAudioDucked(true)
+        stopAlarmAudioAndVibrationOnly()
+        notifyStateChanged()
+    }
+
+    private fun handleUpdatePhotoItems(intent: Intent?) {
+        val csv = intent?.getStringExtra(EXTRA_PHOTO_ITEMS_CSV).orEmpty()
+        val parsed = csv.split(',')
+            .map { it.trim().lowercase() }
+            .filter { it in PhotoChallengeCatalog.ALARM_POOL_KEYS }
+            .distinct()
+        if (parsed.isEmpty()) return
+
+        val nowMs = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(this)
+        inactivityTimer.onUserInteraction(nowMs, nowElapsed, bootCount)
+
+        store.mutate { cur ->
+            val curRt = cur.activeRuntime ?: return@mutate cur
+            cur.copy(
+                activeRuntime = curRt.copy(
+                    resolvedPhotoItemKeys = parsed,
+                    lastInteractionEpochMs = nowMs,
+                    lastInteractionElapsedMs = nowElapsed,
+                    challengeDeadlineEpochMs = inactivityTimer.deadlineEpochMs,
+                    challengeDeadlineElapsedMs = inactivityTimer.deadlineElapsedMs,
+                    bootCount = bootCount
+                )
+            )
+        }
+        notifyStateChanged()
+    }
+
+    private fun handleSkipPhotoToQuotes(intent: Intent?) {
+        val quoteCount = (intent?.getIntExtra(EXTRA_QUOTE_COUNT, 2) ?: 2).coerceIn(1, 2)
+        val nowMs = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(this)
+
+        inactivityTimer.onUserInteraction(nowMs, nowElapsed, bootCount)
+        store.mutate { cur ->
+            val curRt = cur.activeRuntime ?: return@mutate cur
+            cur.copy(
+                activeRuntime = curRt.copy(
+                    phase = AlarmRuntimePhase.IN_CHALLENGE_QUOTE_FALLBACK,
+                    fallbackQuoteCount = quoteCount,
+                    lastInteractionEpochMs = nowMs,
+                    lastInteractionElapsedMs = nowElapsed,
+                    challengeDeadlineEpochMs = inactivityTimer.deadlineEpochMs,
+                    challengeDeadlineElapsedMs = inactivityTimer.deadlineElapsedMs,
+                    bootCount = bootCount
+                )
+            )
+        }
+        if (isUserUnlocked()) {
+            runCatching { GuardianRepository.getInstance(applicationContext).alarmPhotoVerifier.unload() }
+        }
+        stopAlarmAudioAndVibrationOnly()
         notifyStateChanged()
     }
 
@@ -316,6 +436,19 @@ class AlarmRingingService : Service() {
 
         val snap = store.load()
         val rt = snap.activeRuntime
+        val sourceAlarm = snap.alarms.firstOrNull { it.id == rt?.alarmId }
+        val scheduleWakeUpCheck = sourceAlarm?.wakeUpCheckEnabled == true && rt?.isWakeUpCheckEscalation != true
+        val pendingWakeUp = if (scheduleWakeUpCheck) {
+            PendingWakeUpCheck(
+                alarmId = rt!!.alarmId,
+                alarmLabel = rt.alarmLabel,
+                fireAtEpochMs = nowMs + AlarmConstants.WAKEUP_CHECK_DELAY_MS,
+                fireAtElapsedMs = nowElapsed + AlarmConstants.WAKEUP_CHECK_DELAY_MS,
+                bootCount = bootCount
+            )
+        } else {
+            null
+        }
         val blockedPackages = if (isUserUnlocked()) {
             GuardianRepository.getInstance(applicationContext).state.value.blockedPackages
         } else {
@@ -361,6 +494,8 @@ class AlarmRingingService : Service() {
                 alarms = updatedAlarms,
                 activeRuntime = null,
                 morningFocusLock = morningLock,
+                pendingWakeUpCheck = pendingWakeUp
+                    ?: cur.pendingWakeUpCheck?.takeIf { rt?.isWakeUpCheckEscalation != true },
                 debugFakeSleepCalls = 0
             )
         }
@@ -383,11 +518,146 @@ class AlarmRingingService : Service() {
         stopSelfCleanly()
     }
 
-    private fun handleForceStopDev() {
-        if (!BuildConfig.DEBUG) return
-        store.mutate { cur -> cur.copy(activeRuntime = null, debugFakeSleepCalls = 0) }
+    private fun handleStartWakeUpCheck(intent: Intent?) {
+        val nowMs = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(this)
+        val snap = store.load()
+        val existing = snap.activeRuntime
+        val resumeExisting = intent?.getBooleanExtra(EXTRA_RESUME_EXISTING, false) == true &&
+            existing?.phase == AlarmRuntimePhase.WAKEUP_CHECK_CONFIRM
+
+        val activeRt = if (resumeExisting) {
+            existing!!.copy(bootCount = bootCount)
+        } else {
+            val alarmId = intent?.getStringExtra(EXTRA_ALARM_ID)
+                ?: snap.pendingWakeUpCheck?.alarmId
+                ?: "wakeup_check"
+            val rawLabel = intent?.getStringExtra(EXTRA_ALARM_LABEL)
+                ?: snap.pendingWakeUpCheck?.alarmLabel
+                ?: "Guardian Alarm"
+            val checkLabel = if (rawLabel.contains("Still-Awake", ignoreCase = true)) {
+                rawLabel
+            } else {
+                "$rawLabel • Still-Awake Check"
+            }
+            ActiveAlarmRuntime(
+                alarmId = alarmId,
+                alarmInstanceId = "wakeup_check:$alarmId:$nowMs",
+                alarmLabel = checkLabel,
+                alarmType = AlarmType.DEFAULT,
+                scheduledTriggerEpochMs = nowMs,
+                phase = AlarmRuntimePhase.WAKEUP_CHECK_CONFIRM,
+                snoozeUsed = true,
+                lastInteractionEpochMs = nowMs,
+                lastInteractionElapsedMs = nowElapsed,
+                challengeDeadlineEpochMs = nowMs + AlarmConstants.WAKEUP_CHECK_CONFIRM_WINDOW_MS,
+                challengeDeadlineElapsedMs = nowElapsed + AlarmConstants.WAKEUP_CHECK_CONFIRM_WINDOW_MS,
+                simonConfig = SimonSaysConfig.defaultFor(AlarmType.DEFAULT),
+                resolvedPhotoItemKeys = PhotoChallengeCatalog.pickRandomAlarmItems(2),
+                isWakeUpCheckEscalation = true,
+                bootCount = bootCount
+            )
+        }
+
+        store.mutate { cur ->
+            cur.copy(
+                activeRuntime = activeRt,
+                pendingWakeUpCheck = null
+            )
+        }
+        AlarmScheduler.rescheduleAll(this, store, nowMs)
+
+        val notif = AlarmNotificationHelper.buildRingingNotification(
+            context = this,
+            alarmId = activeRt.alarmId,
+            alarmInstanceId = activeRt.alarmInstanceId,
+            alarmLabel = activeRt.alarmLabel,
+            alarmType = activeRt.alarmType,
+            isWakeUpCheck = true
+        )
+        ServiceCompat.startForeground(
+            this,
+            AlarmNotificationHelper.NOTIF_ID_RINGING,
+            notif,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+        )
+
+        acquireRingingWakeLock()
+        wakeUpCheckTimer.restore(
+            deadlineEpochMs = activeRt.challengeDeadlineEpochMs,
+            deadlineElapsedMs = activeRt.challengeDeadlineElapsedMs,
+            bootCount = activeRt.bootCount,
+            lastInteractionEpochMs = activeRt.lastInteractionEpochMs,
+            lastInteractionElapsedMs = activeRt.lastInteractionElapsedMs
+        )
+        startWakeUpCheckAudioAndVibration()
+        startWatchdogLoop()
+        launchRingingActivity(activeRt.alarmId, activeRt.alarmInstanceId)
+        mirrorIfUnlocked()
+        notifyStateChanged()
+    }
+
+    private fun handleConfirmWakeUpCheck() {
+        val nowMs = System.currentTimeMillis()
+        store.mutate { cur ->
+            cur.copy(activeRuntime = null, pendingWakeUpCheck = null)
+        }
         stopAudioAndWakeLock()
         AlarmNotificationHelper.cancelAlarmStatusNotifications(this)
+        AlarmScheduler.rescheduleAll(this, store, nowMs)
+        if (isUserUnlocked()) {
+            val repo = GuardianRepository.getInstance(applicationContext)
+            repo.refreshAlarmStateFromDisk()
+        }
+        sendBroadcast(Intent(BROADCAST_ALARM_DISMISSED).setPackage(packageName))
+        notifyStateChanged()
+        stopSelfCleanly()
+    }
+
+    private fun escalateWakeUpCheckToNormalAlarm(currentRt: ActiveAlarmRuntime) {
+        val nowMs = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = DirectBootAlarmStore.readBootCount(this)
+
+        stopAlarmAudioAndVibrationOnly()
+        val escalated = currentRt.copy(
+            alarmType = AlarmType.DEFAULT,
+            phase = AlarmRuntimePhase.RINGING,
+            snoozeUsed = true,
+            isWakeUpCheckEscalation = true,
+            lastInteractionEpochMs = nowMs,
+            lastInteractionElapsedMs = nowElapsed,
+            challengeDeadlineEpochMs = nowMs + AlarmConstants.CHALLENGE_IDLE_TIMEOUT_MS,
+            challengeDeadlineElapsedMs = nowElapsed + AlarmConstants.CHALLENGE_IDLE_TIMEOUT_MS,
+            simonConfig = SimonSaysConfig.defaultFor(AlarmType.DEFAULT),
+            resolvedPhotoItemKeys = PhotoChallengeCatalog.pickRandomAlarmItems(2),
+            completedPhotoCount = 0,
+            fallbackQuoteCount = 0,
+            bootCount = bootCount,
+            timedOutNotice = false,
+            lastSleepCheckReason = "Missed 3-minute Still-Awake check — normal alarm activated"
+        )
+        store.mutate { cur -> cur.copy(activeRuntime = escalated) }
+        inactivityTimer.reset(nowMs, nowElapsed, bootCount)
+        startMainAlarmAudioAndEscalation(AlarmAudioProfile(escalateVolume = true, vibrate = true))
+        sendBroadcast(Intent(BROADCAST_CHALLENGE_TIMED_OUT).setPackage(packageName))
+        notifyStateChanged()
+        launchRingingActivity(escalated.alarmId, escalated.alarmInstanceId)
+    }
+
+    private fun handleForceStopDev() {
+        if (!BuildConfig.DEBUG) return
+        store.mutate { cur ->
+            cur.copy(activeRuntime = null, pendingWakeUpCheck = null, debugFakeSleepCalls = 0)
+        }
+        stopAudioAndWakeLock()
+        AlarmNotificationHelper.cancelAlarmStatusNotifications(this)
+        AlarmScheduler.rescheduleAll(this, store, System.currentTimeMillis())
         if (isUserUnlocked()) {
             val repo = GuardianRepository.getInstance(applicationContext)
             repo.alarmPhotoVerifier.unload()
@@ -408,34 +678,40 @@ class AlarmRingingService : Service() {
                 if (rt == null || !rt.isRingingOrChallenged()) {
                     break
                 }
-                if (rt.isInChallenge()) {
-                    val nowMs = System.currentTimeMillis()
-                    val nowElapsed = SystemClock.elapsedRealtime()
-                    val bootCount = DirectBootAlarmStore.readBootCount(this@AlarmRingingService)
-                    if (inactivityTimer.isExpired(nowMs, nowElapsed, bootCount)) {
-                        Log.w(TAG, "5-minute challenge inactivity timeout reached — blasting full alarm again")
-                        store.mutate { cur ->
-                            val curRt = cur.activeRuntime ?: return@mutate cur
-                            cur.copy(
-                                activeRuntime = curRt.copy(
-                                    phase = AlarmRuntimePhase.RINGING,
-                                    completedPhotoCount = 0,
-                                    timedOutNotice = true
-                                )
-                            )
-                        }
-                        setAudioDucked(false)
-                        startVibration()
-                        sendBroadcast(Intent(BROADCAST_CHALLENGE_TIMED_OUT).setPackage(packageName))
-                        notifyStateChanged()
-                        launchRingingActivity(rt.alarmId, rt.alarmInstanceId)
+                val nowMs = System.currentTimeMillis()
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val bootCount = DirectBootAlarmStore.readBootCount(this@AlarmRingingService)
+
+                if (rt.phase == AlarmRuntimePhase.WAKEUP_CHECK_CONFIRM) {
+                    if (wakeUpCheckTimer.isExpired(nowMs, nowElapsed, bootCount)) {
+                        Log.w(TAG, "3-minute Still-Awake confirmation missed — activating normal alarm")
+                        escalateWakeUpCheckToNormalAlarm(rt)
                     }
+                } else if (rt.isInChallenge() && inactivityTimer.isExpired(nowMs, nowElapsed, bootCount)) {
+                    Log.w(TAG, "2-minute challenge inactivity timeout reached — restarting alarm")
+                    store.mutate { cur ->
+                        val curRt = cur.activeRuntime ?: return@mutate cur
+                        cur.copy(
+                            activeRuntime = curRt.copy(
+                                phase = AlarmRuntimePhase.RINGING,
+                                completedPhotoCount = 0,
+                                fallbackQuoteCount = 0,
+                                timedOutNotice = true
+                            )
+                        )
+                    }
+                    val profile = snap.alarms.firstOrNull { it.id == rt.alarmId }?.audioProfile
+                        ?: AlarmAudioProfile()
+                    startMainAlarmAudioAndEscalation(profile)
+                    sendBroadcast(Intent(BROADCAST_CHALLENGE_TIMED_OUT).setPackage(packageName))
+                    notifyStateChanged()
+                    launchRingingActivity(rt.alarmId, rt.alarmInstanceId)
                 }
             }
         }
     }
 
-    private fun startAlarmAudioAndVibration(profile: AlarmAudioProfile, ducked: Boolean) {
+    private fun startMainAlarmAudioAndEscalation(profile: AlarmAudioProfile) {
         val am = audioManager
         if (am != null) {
             runCatching {
@@ -444,105 +720,149 @@ class AlarmRingingService : Service() {
                 if (savedAlarmVolume == null) {
                     savedAlarmVolume = curVol
                 }
-                val minTarget = ((maxVol * profile.minAlarmVolumePercent) / 100).coerceIn(1, maxVol)
-                if (curVol < minTarget) {
-                    am.setStreamVolume(AudioManager.STREAM_ALARM, minTarget, 0)
+                val startFloor = if (profile.escalateVolume) {
+                    (maxVol / 4).coerceIn(1, maxVol)
+                } else {
+                    ((maxVol * profile.minAlarmVolumePercent) / 100).coerceIn(1, maxVol)
+                }
+                if (curVol < startFloor) {
+                    am.setStreamVolume(AudioManager.STREAM_ALARM, startFloor, 0)
                 }
             }
+            requestAlarmAudioFocus(am)
+        }
+
+        stopAlarmAudioPlayersOnly()
+        val uri = resolveAlarmUri(profile.ringtoneUri)
+        val playerStarted = if (uri != null) {
             runCatching {
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                    .setAudioAttributes(
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ALARM)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build()
                     )
-                    .setOnAudioFocusChangeListener { }
-                    .build()
-                audioFocusRequest = req
-                am.requestAudioFocus(req)
-            }
+                    setDataSource(applicationContext, uri)
+                    isLooping = true
+                    prepare()
+                    setVolume(1.0f, 1.0f)
+                    start()
+                }
+                mediaPlayer = mp
+                true
+            }.getOrDefault(false)
+        } else {
+            false
         }
 
-        if (mediaPlayer == null && toneGenerator == null) {
-            val uri = resolveAlarmUri(profile.ringtoneUri)
-            val playerStarted = if (uri != null) {
-                runCatching {
-                    val mp = MediaPlayer().apply {
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ALARM)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .build()
-                        )
-                        setDataSource(applicationContext, uri)
-                        isLooping = true
-                        prepare()
-                        val initialGain = when {
-                            ducked -> DUCKED_GAIN
-                            profile.escalateVolume -> 0.25f
-                            else -> 1.0f
-                        }
-                        setVolume(initialGain, initialGain)
-                        start()
-                    }
-                    mediaPlayer = mp
-                    true
-                }.getOrDefault(false)
-            } else {
-                false
-            }
-
-            if (!playerStarted) {
-                runCatching {
-                    val tg = ToneGenerator(AudioManager.STREAM_ALARM, if (ducked) 35 else 95)
-                    toneGenerator = tg
-                    escalationJob?.cancel()
-                    escalationJob = serviceScope.launch {
-                        while (isActive) {
-                            if (!audioDucked) {
-                                tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650)
-                            }
-                            delay(1_100L)
-                        }
+        if (!playerStarted) {
+            runCatching {
+                val tg = ToneGenerator(AudioManager.STREAM_ALARM, 95)
+                toneGenerator = tg
+                serviceScope.launch {
+                    while (isActive && toneGenerator === tg) {
+                        tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650)
+                        delay(1_100L)
                     }
                 }
-            } else if (profile.escalateVolume && !ducked) {
-                startEscalationJob()
             }
-        } else {
-            setAudioDucked(ducked)
         }
 
-        if (profile.vibrate && !ducked) {
-            startVibration()
+        if (profile.escalateVolume) {
+            startStreamVolumeEscalationJob()
+        }
+        if (profile.vibrate) {
+            startVibration(gentle = false)
         }
     }
 
-    private fun startEscalationJob() {
+    private fun startWakeUpCheckAudioAndVibration() {
+        val am = audioManager
+        if (am != null) {
+            runCatching {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                val curVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                if (savedAlarmVolume == null) {
+                    savedAlarmVolume = curVol
+                }
+                val moderateTarget = (maxVol * AlarmConstants.WAKEUP_CHECK_MODERATE_VOLUME_RATIO)
+                    .roundToInt()
+                    .coerceIn(1, maxVol)
+                am.setStreamVolume(AudioManager.STREAM_ALARM, moderateTarget, 0)
+            }
+            requestAlarmAudioFocus(am)
+        }
+
+        stopAlarmAudioAndVibrationOnly()
+        // Play distinct gentle chime melody (clearly different song from main alarm) at moderate level
+        wakeUpCheckSynth.startWakeUpCheckLoop(gain = 0.78f)
+        startVibration(gentle = true)
+    }
+
+    private fun requestAlarmAudioFocus(am: AudioManager) {
+        if (audioFocusRequest != null) return
+        runCatching {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener { }
+                .build()
+            audioFocusRequest = req
+            am.requestAudioFocus(req)
+        }
+    }
+
+    private fun startStreamVolumeEscalationJob() {
         escalationJob?.cancel()
         escalationJob = serviceScope.launch {
-            val steps = 15
-            for (i in 1..steps) {
-                delay(1_300L)
-                if (audioDucked) return@launch
-                val gain = (0.25f + (0.75f * i / steps.toFloat())).coerceIn(0.25f, 1.0f)
-                runCatching { mediaPlayer?.setVolume(gain, gain) }
+            while (isActive) {
+                delay(AlarmConstants.ALARM_VOLUME_ESCALATION_STEP_INTERVAL_MS)
+                val rt = store.load().activeRuntime
+                if (rt == null || rt.phase != AlarmRuntimePhase.RINGING) break
+                val am = audioManager ?: break
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                val curVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+                if (curVol < maxVol) {
+                    runCatching { am.setStreamVolume(AudioManager.STREAM_ALARM, curVol + 1, 0) }
+                }
             }
         }
     }
 
-    private fun setAudioDucked(ducked: Boolean) {
-        audioDucked = ducked
-        escalationJob?.cancel()
-        val gain = if (ducked) DUCKED_GAIN else 1.0f
-        runCatching { mediaPlayer?.setVolume(gain, gain) }
+    private fun stopAlarmAudioPlayersOnly() {
+        wakeUpCheckSynth.stopWakeUpCheckLoop()
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        runCatching {
+            toneGenerator?.stopTone()
+            toneGenerator?.release()
+        }
+        toneGenerator = null
     }
 
-    private fun startVibration() {
+    private fun stopAlarmAudioAndVibrationOnly() {
+        escalationJob?.cancel()
+        escalationJob = null
+        stopAlarmAudioPlayersOnly()
+        stopVibration()
+    }
+
+    private fun startVibration(gentle: Boolean) {
         val v = vibrator ?: return
         runCatching {
-            val pattern = longArrayOf(0L, 650L, 450L)
+            val pattern = if (gentle) {
+                longArrayOf(0L, 350L, 1200L)
+            } else {
+                longArrayOf(0L, 650L, 450L)
+            }
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -578,19 +898,7 @@ class AlarmRingingService : Service() {
     private fun stopAudioAndWakeLock() {
         watchdogJob?.cancel()
         watchdogJob = null
-        escalationJob?.cancel()
-        escalationJob = null
-        stopVibration()
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
-        mediaPlayer = null
-        runCatching {
-            toneGenerator?.stopTone()
-            toneGenerator?.release()
-        }
-        toneGenerator = null
+        stopAlarmAudioAndVibrationOnly()
         savedAlarmVolume?.let { orig ->
             runCatching { audioManager?.setStreamVolume(AudioManager.STREAM_ALARM, orig, 0) }
         }
@@ -609,6 +917,7 @@ class AlarmRingingService : Service() {
 
     private fun stopSelfCleanly() {
         stopAudioAndWakeLock()
+        runCatching { wakeUpCheckSynth.release() }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
@@ -647,14 +956,18 @@ class AlarmRingingService : Service() {
 
     companion object {
         private const val TAG = "AlarmRingingService"
-        private const val DUCKED_GAIN = 0.16f
 
         const val ACTION_START_RINGING = "com.androidguardian.alarm.service.START_RINGING"
         const val ACTION_START_CHALLENGE = "com.androidguardian.alarm.service.START_CHALLENGE"
         const val ACTION_USER_INTERACTION = "com.androidguardian.alarm.service.USER_INTERACTION"
+        const val ACTION_ADVANCE_TO_SOUND_ORDER = "com.androidguardian.alarm.service.ADVANCE_TO_SOUND_ORDER"
         const val ACTION_ADVANCE_TO_PHOTO = "com.androidguardian.alarm.service.ADVANCE_TO_PHOTO"
+        const val ACTION_UPDATE_PHOTO_ITEMS = "com.androidguardian.alarm.service.UPDATE_PHOTO_ITEMS"
+        const val ACTION_SKIP_PHOTO_TO_QUOTES = "com.androidguardian.alarm.service.SKIP_PHOTO_TO_QUOTES"
         const val ACTION_SNOOZE = "com.androidguardian.alarm.service.SNOOZE"
         const val ACTION_DISMISS_AFTER_CHALLENGE = "com.androidguardian.alarm.service.DISMISS_AFTER_CHALLENGE"
+        const val ACTION_START_WAKEUP_CHECK = "com.androidguardian.alarm.service.START_WAKEUP_CHECK"
+        const val ACTION_CONFIRM_WAKEUP_CHECK = "com.androidguardian.alarm.service.CONFIRM_WAKEUP_CHECK"
         const val ACTION_FORCE_STOP_DEV = "com.androidguardian.alarm.service.FORCE_STOP_DEV"
 
         const val BROADCAST_ALARM_STATE_CHANGED = "com.androidguardian.alarm.STATE_CHANGED"
@@ -664,6 +977,10 @@ class AlarmRingingService : Service() {
 
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_ALARM_INSTANCE_ID = "extra_alarm_instance_id"
+        const val EXTRA_ALARM_LABEL = "extra_alarm_label"
+        const val EXTRA_RESUME_EXISTING = "extra_resume_existing"
+        const val EXTRA_PHOTO_ITEMS_CSV = "extra_photo_items_csv"
+        const val EXTRA_QUOTE_COUNT = "extra_quote_count"
 
         fun startRinging(context: Context, alarmId: String, alarmInstanceId: String) {
             val intent = Intent(context, AlarmRingingService::class.java).apply {
@@ -672,6 +989,37 @@ class AlarmRingingService : Service() {
                 putExtra(EXTRA_ALARM_INSTANCE_ID, alarmInstanceId)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startWakeUpCheck(
+            context: Context,
+            alarmId: String,
+            alarmLabel: String,
+            resumeExisting: Boolean = false
+        ) {
+            val intent = Intent(context, AlarmRingingService::class.java).apply {
+                action = ACTION_START_WAKEUP_CHECK
+                putExtra(EXTRA_ALARM_ID, alarmId)
+                putExtra(EXTRA_ALARM_LABEL, alarmLabel)
+                putExtra(EXTRA_RESUME_EXISTING, resumeExisting)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun updatePhotoItems(context: Context, items: List<String>) {
+            val intent = Intent(context, AlarmRingingService::class.java).apply {
+                action = ACTION_UPDATE_PHOTO_ITEMS
+                putExtra(EXTRA_PHOTO_ITEMS_CSV, items.joinToString(","))
+            }
+            runCatching { context.startService(intent) }
+        }
+
+        fun skipPhotoToQuotes(context: Context, quoteCount: Int) {
+            val intent = Intent(context, AlarmRingingService::class.java).apply {
+                action = ACTION_SKIP_PHOTO_TO_QUOTES
+                putExtra(EXTRA_QUOTE_COUNT, quoteCount.coerceIn(1, 2))
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun sendCommand(context: Context, action: String) {

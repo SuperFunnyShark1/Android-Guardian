@@ -69,7 +69,8 @@ fun YoutubeReelsScreen(
     onRefreshBypassScan: () -> Unit = {},
     onAllowBypassPackage: (String) -> Unit = {},
     onBlockBypassPackage: (String) -> Unit = {},
-    onRequestDisableYoutubeGuard: () -> Unit,
+    onResumePause: () -> Unit = {},
+    onEnableYoutubeGuard: () -> Unit = {},
     onManualCheck: (String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -230,12 +231,31 @@ fun YoutubeReelsScreen(
                     }
                 }
 
-                if (state.youtubeGuardEnabled) {
-                    OutlinedButton(
-                        onClick = onRequestDisableYoutubeGuard,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
+                if (state.isPaused(nowEpochSec)) {
+                    val remSecs = ((state.pausedUntilEpochSec ?: nowEpochSec) - nowEpochSec).coerceAtLeast(0L)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Disable Guard (Challenge-gated)")
+                        Text(
+                            text = "YouTube & Reels paused (${formatMmSs(remSecs)} left)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semantics.accent
+                        )
+                        OutlinedButton(
+                            onClick = onResumePause,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.success)
+                        ) {
+                            Text("Resume Now")
+                        }
+                    }
+                } else if (!state.youtubeGuardEnabled) {
+                    OutlinedButton(
+                        onClick = onEnableYoutubeGuard,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.success)
+                    ) {
+                        Text("Enable YouTube Guard")
                     }
                 }
             }

@@ -799,6 +799,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -840,6 +842,8 @@ internal interface UniffiLib : Library {
     ): Byte
     fun uniffi_guardian_bridge_fn_func_challenge_inactivity_timeout_secs(uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    fun uniffi_guardian_bridge_fn_func_challenge_start_exact_quote_session_json(`actionKind`: RustBuffer.ByValue,`targetValue`: RustBuffer.ByValue,`quoteCount`: Int,`nowSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_challenge_start_session_json(`actionKind`: RustBuffer.ByValue,`targetValue`: RustBuffer.ByValue,`nowSecs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_guardian_bridge_fn_func_create_stand_down_json(`mode`: RustBuffer.ByValue,`durationSecs`: Long,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1040,6 +1044,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_guardian_bridge_checksum_func_challenge_inactivity_timeout_secs(
     ): Short
+    fun uniffi_guardian_bridge_checksum_func_challenge_start_exact_quote_session_json(
+    ): Short
     fun uniffi_guardian_bridge_checksum_func_challenge_start_session_json(
     ): Short
     fun uniffi_guardian_bridge_checksum_func_create_stand_down_json(
@@ -1156,6 +1162,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_guardian_bridge_checksum_func_challenge_inactivity_timeout_secs() != 19614.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_guardian_bridge_checksum_func_challenge_start_exact_quote_session_json() != 4381.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_guardian_bridge_checksum_func_challenge_start_session_json() != 8105.toShort()) {
@@ -1949,6 +1958,16 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_challenge_inactivity_timeout_secs(
         _status)
+}
+    )
+    }
+    
+
+    @Throws(GuardianBridgeException::class) fun `challengeStartExactQuoteSessionJson`(`actionKind`: kotlin.String, `targetValue`: kotlin.String, `quoteCount`: kotlin.UInt, `nowSecs`: kotlin.ULong): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(GuardianBridgeException) { _status ->
+    UniffiLib.INSTANCE.uniffi_guardian_bridge_fn_func_challenge_start_exact_quote_session_json(
+        FfiConverterString.lower(`actionKind`),FfiConverterString.lower(`targetValue`),FfiConverterUInt.lower(`quoteCount`),FfiConverterULong.lower(`nowSecs`),_status)
 }
     )
     }

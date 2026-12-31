@@ -433,6 +433,16 @@ class GuardianRepository private constructor(private val appContext: Context) {
         refreshAlarmStateFromDisk()
     }
 
+    fun triggerDebugWakeUpCheckNow() {
+        if (!BuildConfig.DEBUG) return
+        AlarmRingingService.startWakeUpCheck(
+            context = appContext,
+            alarmId = "dev_test_alarm",
+            alarmLabel = "Dev Still-Awake Check"
+        )
+        refreshAlarmStateFromDisk()
+    }
+
     fun resetDebugAlarmLocksAndState() {
         if (!BuildConfig.DEBUG) return
         AlarmRingingService.sendCommand(appContext, AlarmRingingService.ACTION_FORCE_STOP_DEV)
@@ -440,6 +450,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
             cur.copy(
                 activeRuntime = null,
                 morningFocusLock = null,
+                pendingWakeUpCheck = null,
                 debugFakeSleepCalls = 0
             )
         }
@@ -503,11 +514,10 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     fun isPackageBlocked(pkg: String, nowSec: Long): Boolean {
         val cur = _state.value
-        if (cur.isPaused(nowSec)) return false
         val clean = pkg.trim()
         if (clean.isEmpty()) return false
         if (cur.blockedPackages.any { it.equals(clean, ignoreCase = true) }) return true
-        if (cur.youtubeGuardEnabled && _youtubeBypassScan.value.isAutoBlocked(clean)) return true
+        if (cur.youtubeGuardEnabled && !cur.isPaused(nowSec) && _youtubeBypassScan.value.isAutoBlocked(clean)) return true
         return false
     }
 
@@ -541,17 +551,24 @@ class GuardianRepository private constructor(private val appContext: Context) {
         val proxies = runCatching { youtubeProxyDomains() }.getOrDefault(emptyList())
         val hiddenPaths = runCatching { hiddenDefaultUrlPathsList() }.getOrDefault(emptyList())
         val extraBypass = _youtubeBypassScan.value.autoBlockedPackages
-        val morningLockActive = morningFocusLockRemainingMs(nowEpochSec * 1000L) > 0L
-        val extraMorningPkgs = if (morningLockActive) {
+        val isPaused = current.isPaused(nowEpochSec)
+        val rawMorningLockActive = morningFocusLockRemainingMs(nowEpochSec * 1000L) > 0L
+        val effectiveMorningLockActive = rawMorningLockActive && !isPaused
+        val extraMorningPkgs = if (effectiveMorningLockActive) {
             MorningFocusLockManager.MORNING_LOCK_PACKAGES
         } else {
             emptySet()
         }
-        val unsuspendMorningPkgs = if (!morningLockActive) {
+        val effectiveExtraBypass = if (current.youtubeGuardEnabled && !isPaused) {
+            extraBypass
+        } else {
+            emptySet()
+        }
+        val unsuspendMorningPkgs = if (!effectiveMorningLockActive) {
             MorningFocusLockManager.computePackagesToUnsuspendOnExpiry(
                 lockState = _alarmSnapshot.value.morningFocusLock,
                 permanentlyBlockedPackages = current.blockedPackages,
-                bypassAutoBlockedPackages = extraBypass
+                bypassAutoBlockedPackages = effectiveExtraBypass
             )
         } else {
             emptySet()
@@ -562,7 +579,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
             extraBlockedPackages = extraBypass,
             youtubeProxyDomains = proxies,
             hiddenDefaultUrlPaths = hiddenPaths,
-            morningFocusLockActive = morningLockActive,
+            morningFocusLockActive = rawMorningLockActive,
             extraMorningLockPackages = extraMorningPkgs,
             unsuspendMorningLockPackages = unsuspendMorningPkgs
         )
@@ -596,7 +613,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
             MorningFocusLockManager.MORNING_LOCK_PACKAGES
         AlarmRingingService.sendCommand(appContext, AlarmRingingService.ACTION_FORCE_STOP_DEV)
         val clearedSnap = directBootAlarmStore.mutate { cur ->
-            cur.copy(activeRuntime = null, morningFocusLock = null, debugFakeSleepCalls = 0)
+            cur.copy(activeRuntime = null, morningFocusLock = null, pendingWakeUpCheck = null, debugFakeSleepCalls = 0)
         }
         _alarmSnapshot.value = clearedSnap
         AlarmNotificationHelper.cancelAlarmStatusNotifications(appContext)

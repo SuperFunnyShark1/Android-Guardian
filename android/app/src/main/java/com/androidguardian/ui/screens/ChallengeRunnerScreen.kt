@@ -59,8 +59,12 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.androidguardian.challenge.ClozeChallengeHelper
 import com.androidguardian.challenge.StepGateManager
+import com.androidguardian.alarm.challenge.photo.PhotoChallengeCatalog
+import com.androidguardian.alarm.challenge.photo.VerifierStatus
 import com.androidguardian.data.LoadedArtwork
 import com.androidguardian.ui.ActiveChallengeState
+import com.androidguardian.ui.PausePhotoChallengeState
+import com.androidguardian.ui.components.MobileClipPhotoChallengeView
 import com.androidguardian.ui.theme.ChBorder
 import com.androidguardian.ui.theme.ChBorderStrong
 import com.androidguardian.ui.theme.ChBtnFill
@@ -92,9 +96,30 @@ private val NoOpTextToolbar = object : TextToolbar {
 @Composable
 fun ChallengeRunnerScreen(
     challenge: ActiveChallengeState?,
+    pausePhotoChallenge: PausePhotoChallengeState? = null,
     artwork: LoadedArtwork? = null,
     nowEpochSec: Long,
     devSkipEnabled: Boolean,
+    pauseVerifierStatus: VerifierStatus = VerifierStatus.MODEL_MISSING,
+    pauseVerifierDetail: String = "",
+    onVerifyPausePhoto: suspend (android.graphics.Bitmap, String) -> com.androidguardian.alarm.challenge.photo.PhotoVerificationResult = { _, k ->
+        com.androidguardian.alarm.challenge.photo.PhotoVerificationResult(
+            passed = false,
+            itemKey = k,
+            score = 0f,
+            threshold = 0f,
+            positiveCosine = 0f,
+            maxDistractorCosine = 0f,
+            reason = "Photo verifier unavailable",
+            status = VerifierStatus.MODEL_MISSING
+        )
+    },
+    onSelectPausePhotoSlot: (Int) -> Unit = {},
+    onReplacePausePhotoSlot: (Int, String) -> Unit = { _, _ -> },
+    onPausePhotoVerified: (Int) -> Unit = {},
+    onSkipPausePhotos: () -> Unit = {},
+    onCancelPausePhotos: () -> Unit = {},
+    onUnloadPausePhotoVerifier: () -> Unit = {},
     onAudioListened: () -> Unit = {},
     onSubmitTyped: (String) -> Unit,
     onSubmitSpoken: (String, Long) -> Unit,
@@ -156,7 +181,65 @@ fun ChallengeRunnerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Quote Challenge", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            if (pausePhotoChallenge != null) "Pause Photo Verification" else "Quote Challenge",
+            style = MaterialTheme.typography.headlineSmall
+        )
+
+        if (pausePhotoChallenge != null) {
+            DisposableEffect(Unit) {
+                onDispose { onUnloadPausePhotoVerifier() }
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ChSurface),
+                border = BorderStroke(1.dp, ChCrimson),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "PAUSE YOUTUBE & REELS ONLY",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = ChCrimson
+                    )
+                    Text(
+                        text = "Step 1 of 2: Take 3 photos first (swappable within the 7 allowed objects), then complete 4 quotes. Skipping adds +3 quotes (7 total). Adult DNS, blocked sites/apps, Tamper Guard & blocked Instagram profiles never pause.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ChText
+                    )
+                    Button(
+                        onClick = onCancelPausePhotos,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ChBtnFill,
+                            contentColor = ChText
+                        ),
+                        border = BorderStroke(1.dp, ChBorderStrong),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Step Back & Keep Protection")
+                    }
+                }
+            }
+            MobileClipPhotoChallengeView(
+                headerTitle = "Step 1 of 2 · Photo Verification",
+                itemKeys = pausePhotoChallenge.itemKeys,
+                verifiedIndices = pausePhotoChallenge.verifiedIndices,
+                currentIndex = pausePhotoChallenge.currentIndex,
+                allowedPool = PhotoChallengeCatalog.PAUSE_POOL_KEYS,
+                verifierStatus = pauseVerifierStatus,
+                verifierDetail = pauseVerifierDetail,
+                primaryAccent = ChEmber,
+                cardBorderColor = ChBorder,
+                skipButtonLabel = "Skip Photos (+${pausePhotoChallenge.remainingCount} Quote${if (pausePhotoChallenge.remainingCount == 1) "" else "s"} → ${pausePhotoChallenge.nextQuotesIfSkipped} Quotes Total)",
+                onSelectSlot = onSelectPausePhotoSlot,
+                onReplaceSlot = onReplacePausePhotoSlot,
+                onVerifyBitmap = onVerifyPausePhoto,
+                onSlotVerified = onPausePhotoVerified,
+                onSkipPhotos = onSkipPausePhotos,
+                onDevSimulatePhotoPass = { onPausePhotoVerified(pausePhotoChallenge.currentIndex) }
+            )
+            return@Column
+        }
 
         if (challenge == null) {
             Card(
@@ -166,13 +249,28 @@ fun ChallengeRunnerScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("No active challenge", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Challenges start automatically when you pause protection, remove a blocked domain, or disable YouTube AI Guard.",
+                        "Challenges start automatically when you pause YouTube & Reels protection, remove a blocked rule, or release Device Owner.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
             return@Column
+        }
+
+        challenge.notice?.let { notice ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
+                border = BorderStroke(1.dp, ChEmber),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ChEmber,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
         }
 
         val remSecs = (challenge.expiresAtEpochSec - nowEpochSec).coerceAtLeast(0L)

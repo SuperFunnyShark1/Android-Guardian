@@ -215,7 +215,7 @@ fn android_core_hmac_tamper_detection() {
 #[test]
 fn android_core_alarm_policy_contract() {
     assert_eq!(ALARM_CANCEL_LOCK_WINDOW_MS, 1_200_000);
-    assert_eq!(ALARM_CHALLENGE_IDLE_TIMEOUT_MS, 300_000);
+    assert_eq!(ALARM_CHALLENGE_IDLE_TIMEOUT_MS, 120_000);
     assert_eq!(ALARM_SNOOZE_DURATION_MS, 600_000);
     assert_eq!(ALARM_IMPORTANT_DEEP_SLEEP_EXTRA_MS, 600_000);
     assert_eq!(ALARM_POST_WAKEUP_BLOCK_MS, 1_800_000);
@@ -247,4 +247,30 @@ fn android_core_alarm_policy_contract() {
         slots.iter().map(|s| s.offset_hours).collect::<Vec<_>>(),
         vec![6, 2]
     );
+}
+
+#[test]
+fn android_core_exact_quote_count_sessions() {
+    let mut mgr = QuoteChallengeManager::embedded(
+        RecentQuoteHistory::new(75),
+        AudioManifest::default(),
+    );
+    for (action, count) in [
+        (ProtectedAction::AlarmPhotoSkip, 2usize),
+        (ProtectedAction::Pause { minutes: 15 }, 4usize),
+        (ProtectedAction::Pause { minutes: 15 }, 7usize),
+    ] {
+        let session = mgr
+            .start_exact_count_session_at(action, count, 1_000)
+            .expect("exact count session should start");
+        assert_eq!(session.total_quotes, count);
+        assert_eq!(session.current_quote.category, QuoteCategory::Bible);
+        assert!(!session.pause_bumped_to_five);
+        if count >= 2 {
+            assert_ne!(
+                Some(&session.current_quote.id),
+                session.next_quote_id.as_ref()
+            );
+        }
+    }
 }

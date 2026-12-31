@@ -947,6 +947,37 @@ fn select_session_quotes_with_rng<'a>(
     Ok((selected, bumped))
 }
 
+fn select_exact_quotes_with_rng<'a>(
+    bank: &'a QuoteBank,
+    count: usize,
+    history: &RecentQuoteHistory,
+    rng: &mut Rng,
+) -> Result<Vec<&'a QuoteEntry>, String> {
+    let target = count.max(1);
+    let mut selected: Vec<&'a QuoteEntry> = Vec::with_capacity(target);
+    let mut used: HashSet<String> = HashSet::new();
+
+    let first = pick_from_category(bank, bank.policy.first_quote_category, &used, history, rng)
+        .ok_or_else(|| {
+            format!(
+                "no quotes available in required first category {:?}",
+                bank.policy.first_quote_category
+            )
+        })?;
+    used.insert(first.id.clone());
+    selected.push(first);
+
+    let mut last_cat = Some(first.category);
+    for idx in 0..(target.saturating_sub(1)) {
+        let next = pick_next_rotating(bank, last_cat, idx, &used, history, rng)?;
+        last_cat = Some(next.category);
+        used.insert(next.id.clone());
+        selected.push(next);
+    }
+
+    Ok(selected)
+}
+
 pub fn draw_extra_quote<'a>(
     bank: &'a QuoteBank,
     existing_ids: &[String],
@@ -1439,6 +1470,24 @@ impl QuoteChallengeManager {
             (ids, words, bumped)
         };
         self.create_session_from_ids(action, quote_ids, quote_words, bumped, now)
+    }
+
+    pub fn start_exact_count_session_at(
+        &mut self,
+        action: ProtectedAction,
+        quote_count: usize,
+        now: u64,
+    ) -> Result<ChallengeSessionView, String> {
+        self.sessions.retain(|_, s| s.expires_at > now);
+        let (quote_ids, quote_words) = {
+            let mut rng = Rng::from_os();
+            let quotes =
+                select_exact_quotes_with_rng(&self.bank, quote_count, &self.history, &mut rng)?;
+            let ids: Vec<String> = quotes.iter().map(|q| q.id.clone()).collect();
+            let words: usize = quotes.iter().map(|q| q.word_count).sum();
+            (ids, words)
+        };
+        self.create_session_from_ids(action, quote_ids, quote_words, false, now)
     }
 
     fn create_session_from_ids(

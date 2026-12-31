@@ -67,6 +67,7 @@ import com.androidguardian.service.AccessibilitySelfHealer
 import com.androidguardian.service.GuardianNotificationListenerService
 import com.androidguardian.ui.ActiveChallengeState
 import com.androidguardian.ui.GuardianViewModel
+import com.androidguardian.ui.PausePhotoChallengeState
 import com.androidguardian.ui.screens.AlarmsScreen
 import com.androidguardian.ui.screens.BlocklistScreen
 import com.androidguardian.ui.screens.ChallengeRunnerScreen
@@ -162,6 +163,7 @@ class MainActivity : ComponentActivity() {
             var selectedTab by rememberSaveable { mutableIntStateOf(TAB_DAILY) }
             val state by viewModel.state.collectAsState()
             val challenge by viewModel.challenge.collectAsState()
+            val pausePhotoChallenge by viewModel.pausePhotoChallenge.collectAsState()
             val banner by viewModel.bannerMessage.collectAsState()
             val snackbarHostState = remember { SnackbarHostState() }
 
@@ -171,7 +173,7 @@ class MainActivity : ComponentActivity() {
             val touchFxAllowed = isTouchFxAllowed(selectedTab, resolvedAppTheme)
             val themeMode = resolveScreenThemeMode(
                 selectedTab = selectedTab,
-                hasActiveChallenge = challenge != null,
+                hasActiveChallenge = challenge != null || pausePhotoChallenge != null,
                 resolvedAppTheme = resolvedAppTheme
             )
 
@@ -325,6 +327,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     state = state,
                                     challenge = challenge,
+                                    pausePhotoChallenge = pausePhotoChallenge,
                                     resolvedAppTheme = resolvedAppTheme,
                                     onSelectThemePreference = handleThemePreferenceSelect,
                                     onToggleThemeSound = handleToggleThemeSound,
@@ -432,6 +435,7 @@ private fun GuardianTabContent(
     onSelectTab: (Int) -> Unit,
     state: GuardianState,
     challenge: ActiveChallengeState?,
+    pausePhotoChallenge: PausePhotoChallengeState?,
     resolvedAppTheme: ResolvedAppTheme,
     onSelectThemePreference: (AppThemePreference) -> Unit,
     onToggleThemeSound: (Boolean) -> Unit,
@@ -442,7 +446,6 @@ private fun GuardianTabContent(
     val needsLiveTicker = when (selectedTab) {
         TAB_OVERVIEW, TAB_YT_REELS, TAB_ALARMS -> true
         TAB_CHALLENGE -> challenge != null
-        TAB_SETUP -> state.isPaused(nowEpochSec)
         else -> false
     }
 
@@ -497,6 +500,7 @@ private fun GuardianTabContent(
                 onSetDebugFakeSleepMode = { viewModel.setDebugFakeSleepMode(it) },
                 onTriggerDebugAlarmNow = { viewModel.triggerDebugTestAlarm(it, 0L) },
                 onTriggerDebugAlarmIn10s = { viewModel.triggerDebugTestAlarm(it, 10_000L) },
+                onTriggerDebugWakeUpCheckNow = { viewModel.triggerDebugWakeUpCheckNow() },
                 onCreateDebugLockedAlarm = { viewModel.createDebugLockedAlarm() },
                 onResetDebugAlarmState = { viewModel.resetDebugAlarmState() }
             )
@@ -523,9 +527,10 @@ private fun GuardianTabContent(
                 onSelectThemePreference = onSelectThemePreference,
                 onToggleThemeSound = onToggleThemeSound,
                 onRequestPause = {
-                    viewModel.startChallenge("pause", "15", "Pause protection 15m")
+                    viewModel.startChallenge("pause", "15", "Pause YouTube & Reels (15 min)")
                     onSelectTab(TAB_CHALLENGE)
                 },
+                onResumeNow = { viewModel.resumePausedYoutubeAndReels() },
                 onActivateOverride = { viewModel.activateYoutubeOverride(it) },
                 onOpenYoutubeHistory = { onSelectTab(TAB_YT_REELS) }
             )
@@ -564,9 +569,19 @@ private fun GuardianTabContent(
             val challengeArtwork by viewModel.challengeArtwork.collectAsState()
             ChallengeRunnerScreen(
                 challenge = challenge,
+                pausePhotoChallenge = pausePhotoChallenge,
                 artwork = challengeArtwork,
                 nowEpochSec = nowEpochSec,
                 devSkipEnabled = viewModel.devSkipEnabled,
+                pauseVerifierStatus = viewModel.pausePhotoVerifierStatus(),
+                pauseVerifierDetail = viewModel.pausePhotoVerifierDetail(),
+                onVerifyPausePhoto = { bmp, key -> viewModel.verifyPausePhoto(bmp, key) },
+                onSelectPausePhotoSlot = { viewModel.selectPausePhotoSlot(it) },
+                onReplacePausePhotoSlot = { idx, key -> viewModel.replacePausePhotoSlot(idx, key) },
+                onPausePhotoVerified = { viewModel.markPausePhotoVerified(it) },
+                onSkipPausePhotos = { viewModel.skipPausePhotosToQuotes() },
+                onCancelPausePhotos = { viewModel.cancelPausePhotoChallenge() },
+                onUnloadPausePhotoVerifier = { viewModel.unloadPausePhotoVerifier() },
                 onAudioListened = { viewModel.submitAudioListened() },
                 onSubmitTyped = { viewModel.submitTypedSegment(it) },
                 onSubmitSpoken = { t, d -> viewModel.submitSpokenTranscript(t, d) },
@@ -605,10 +620,8 @@ private fun GuardianTabContent(
                 onRefreshBypassScan = { viewModel.refreshYoutubeBypassScan() },
                 onAllowBypassPackage = { viewModel.allowBypassPackage(it) },
                 onBlockBypassPackage = { viewModel.blockBypassPackage(it) },
-                onRequestDisableYoutubeGuard = {
-                    viewModel.startChallenge("disable_youtube_guard", "", "Disable YouTube Guard")
-                    onSelectTab(TAB_CHALLENGE)
-                },
+                onResumePause = { viewModel.resumePausedYoutubeAndReels() },
+                onEnableYoutubeGuard = { viewModel.reEnableYoutubeGuard() },
                 onManualCheck = { u, t, d -> viewModel.evaluateYoutubeManual(u, t, d) }
             )
         }
@@ -637,10 +650,6 @@ private fun GuardianTabContent(
                 onActivateTamperGuard = { viewModel.activateTamperGuardIfVerified() },
                 onSetProductionLockdownDebugging = { viewModel.setProductionLockdownDebugging(it) },
                 onSetProductionLockdownFactoryReset = { viewModel.setProductionLockdownFactoryReset(it) },
-                onRequestPauseProtection = {
-                    viewModel.startChallenge("pause", "15", "Pause protection 15m")
-                    onSelectTab(TAB_CHALLENGE)
-                },
                 onRequestReleaseDeviceOwner = {
                     viewModel.startChallenge("uninstall", "", "Release Device Owner")
                     onSelectTab(TAB_CHALLENGE)

@@ -62,6 +62,7 @@ class GuardianAccessibilityService : AccessibilityService() {
     private var lastAllowedCheckedState: GuardianState? = null
     private var lastAllowedBrowserVideoId: String? = null
     private var lastAllowedMorningLockActive: Boolean = false
+    private var lastAllowedPaused: Boolean = false
     private var lastBrowserHintUpdatedAtMs: Long = 0L
     private var lastYtTitleHintAtMs: Long = 0L
     private var lastPowerMenuBlockMs: Long = 0L
@@ -136,9 +137,8 @@ class GuardianAccessibilityService : AccessibilityService() {
             if (checkAndBlockAlarmPowerMenu(event, pkg, nowMs)) return
         }
 
-        if (state.isPaused(nowSec)) return
-
-        val morningLockRemMs = repository.morningFocusLockRemainingMs()
+        val isPaused = state.isPaused(nowSec)
+        val morningLockRemMs = if (isPaused) 0L else repository.morningFocusLockRemainingMs()
         val morningLockActive = morningLockRemMs > 0L
 
         val isBrowser = pkg in YouTubeAntiBypassDetector.KNOWN_BROWSER_PACKAGES || pkg in EXTRA_WEBVIEW_BROWSERS
@@ -171,10 +171,10 @@ class GuardianAccessibilityService : AccessibilityService() {
                 }
                 if (state.isTamperGuardActive(nowSec) && checkAndBlockSettingsTamper(event)) return
             } else if (isInstaller && state.isTamperGuardActive(nowSec)) {
-                if (checkAndBlockPackageInstaller(event, state)) return
+                if (checkAndBlockPackageInstaller(event, state, nowSec)) return
             } else if (isInstagram) {
                 val windowRoot = findInstagramWindowRoot(event)
-                if (checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
+                if (!isPaused && checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
                 if (!checkAndBlockInstagramContent(event, state, nowMs, immediate = true)) {
                     scheduleInstagramRechecks(350L)
                 }
@@ -221,12 +221,12 @@ class GuardianAccessibilityService : AccessibilityService() {
                 if (isSettings) {
                     if (state.isTamperGuardActive(nowSec) && checkAndBlockSettingsTamper(event)) return
                 } else if (isInstaller && state.isTamperGuardActive(nowSec)) {
-                    if (checkAndBlockPackageInstaller(event, state)) return
+                    if (checkAndBlockPackageInstaller(event, state, nowSec)) return
                 } else if (isInstagram) {
                     val windowRoot = findInstagramWindowRoot(event)
-                    if (checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
+                    if (!isPaused && checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
                     if (checkAndBlockInstagramContent(event, state, nowMs, immediate = false)) return
-                    if (isInReelsViewer(windowRoot, event.source)) {
+                    if (!isPaused && isInReelsViewer(windowRoot, event.source)) {
                         val viewId = event.source?.viewIdResourceName
                         val sig = extractReelSignature(event.source)
                         when (val d = reelsTracker.onScrollEvent(pkg, viewId, sig, nowMs)) {
@@ -377,7 +377,11 @@ class GuardianAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun checkAndBlockPackageInstaller(event: AccessibilityEvent, state: GuardianState): Boolean {
+    private fun checkAndBlockPackageInstaller(
+        event: AccessibilityEvent,
+        state: GuardianState,
+        nowSec: Long
+    ): Boolean {
         val texts = collectShallowSettingsTexts(event).map { it.lowercase() }
         val joined = texts.joinToString(" ")
         if (joined.contains("android guardian") && (joined.contains("uninstall") || joined.contains("remove"))) {
@@ -385,7 +389,7 @@ class GuardianAccessibilityService : AccessibilityService() {
             showBlockedToast("Uninstall protected by Android Guardian")
             return true
         }
-        if (state.youtubeGuardEnabled) {
+        if (state.youtubeGuardEnabled && !state.isPaused(nowSec)) {
             val matchedToken = YouTubeAntiBypassDetector.HIGH_CONFIDENCE_TOKENS.firstOrNull { tok ->
                 joined.contains(tok)
             } ?: listOf("microg", "gmscore").firstOrNull { joined.contains(it) }
@@ -408,13 +412,15 @@ class GuardianAccessibilityService : AccessibilityService() {
     ) {
         if (root == null) return
         val urlText = findBrowserUrlText(pkg, root) ?: return
-        val morningLockActive = morningLockRemMs > 0L
+        val isPaused = state.isPaused(nowSec)
+        val morningLockActive = !isPaused && morningLockRemMs > 0L
 
         // Fast memoized exit while scrolling an already-verified allowed page
         if (pkg == lastAllowedBrowserPkg &&
             urlText == lastAllowedBrowserUrl &&
             state === lastAllowedCheckedState &&
-            morningLockActive == lastAllowedMorningLockActive
+            morningLockActive == lastAllowedMorningLockActive &&
+            isPaused == lastAllowedPaused
         ) {
             val cachedVid = lastAllowedBrowserVideoId
             if (cachedVid != null && (nowMs - lastBrowserHintUpdatedAtMs) >= 10_000L) {
@@ -458,7 +464,7 @@ class GuardianAccessibilityService : AccessibilityService() {
         }
 
         // Layer 5: Immediate block for Invidious / Piped / downloader proxy URLs
-        if (state.youtubeGuardEnabled && runCatching { isYtProxyUrl(urlText) }.getOrDefault(false)) {
+        if (state.youtubeGuardEnabled && !isPaused && runCatching { isYtProxyUrl(urlText) }.getOrDefault(false)) {
             lastAllowedBrowserUrl = null
             if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
@@ -515,6 +521,7 @@ class GuardianAccessibilityService : AccessibilityService() {
         lastAllowedCheckedState = state
         lastAllowedBrowserVideoId = videoId
         lastAllowedMorningLockActive = morningLockActive
+        lastAllowedPaused = isPaused
 
         if (videoId != null) {
             lastBrowserHintUpdatedAtMs = nowMs
@@ -597,11 +604,10 @@ class GuardianAccessibilityService : AccessibilityService() {
         if (!::repository.isInitialized) return
         val state = repository.state.value
         val nowSec = repository.effectiveNowEpochSec()
-        if (state.isPaused(nowSec)) return
         val nowMs = System.currentTimeMillis()
         if (redirectingInstagramHome.get() || (nowMs - lastInstagramRedirectMs < INSTAGRAM_REDIRECT_COOLDOWN_MS)) return
         val windowRoot = findInstagramWindowRoot(null) ?: return
-        if (checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
+        if (!state.isPaused(nowSec) && checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
         lastInstagramInspectMs = nowMs
         inspectInstagramWindowRoot(windowRoot, state, nowMs)
     }

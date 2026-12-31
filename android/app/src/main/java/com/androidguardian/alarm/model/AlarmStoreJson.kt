@@ -22,6 +22,11 @@ object AlarmStoreJson {
         } else {
             root.put("morning_focus_lock", JSONObject.NULL)
         }
+        if (snapshot.pendingWakeUpCheck != null) {
+            root.put("pending_wake_up_check", encodePendingWakeUpCheck(snapshot.pendingWakeUpCheck))
+        } else {
+            root.put("pending_wake_up_check", JSONObject.NULL)
+        }
         root.put("delivered_reminder_keys", JSONArray(snapshot.deliveredReminderKeys.toList()))
         root.put("monotonic_anchor_epoch_ms", snapshot.monotonicAnchorEpochMs)
         root.put("monotonic_anchor_elapsed_ms", snapshot.monotonicAnchorElapsedMs)
@@ -49,6 +54,11 @@ object AlarmStoreJson {
         } else {
             null
         }
+        val pendingWakeUpCheck = if (!root.isNull("pending_wake_up_check") && root.has("pending_wake_up_check")) {
+            decodePendingWakeUpCheck(root.getJSONObject("pending_wake_up_check"))
+        } else {
+            null
+        }
         val reminderArr = root.optJSONArray("delivered_reminder_keys")
         val reminders = if (reminderArr != null) {
             buildSet(reminderArr.length()) {
@@ -64,6 +74,7 @@ object AlarmStoreJson {
             alarms = alarms,
             activeRuntime = activeRuntime,
             morningFocusLock = morningLock,
+            pendingWakeUpCheck = pendingWakeUpCheck,
             deliveredReminderKeys = reminders,
             monotonicAnchorEpochMs = root.optLong("monotonic_anchor_epoch_ms", 0L),
             monotonicAnchorElapsedMs = root.optLong("monotonic_anchor_elapsed_ms", 0L),
@@ -95,6 +106,7 @@ object AlarmStoreJson {
         put("required_photo_items", JSONArray(alarm.requiredPhotoItemKeys))
         put("randomize_photo_items", alarm.randomizePhotoItems)
         put("random_photo_count", alarm.randomPhotoCount)
+        put("wake_up_check_enabled", alarm.wakeUpCheckEnabled)
         put("watch_sleep_check_enabled", alarm.watchSleepCheckEnabled)
         put("max_deep_sleep_wait_ms", alarm.maxDeepSleepWaitMs)
         put("created_at_epoch_ms", alarm.createdAtEpochMs)
@@ -156,8 +168,9 @@ object AlarmStoreJson {
             audioProfile = audioProfile,
             simonSaysConfig = simon,
             requiredPhotoItemKeys = photoItems,
-            randomizePhotoItems = obj.optBoolean("randomize_photo_items", false),
-            randomPhotoCount = obj.optInt("random_photo_count", 1).coerceIn(1, 3),
+            randomizePhotoItems = obj.optBoolean("randomize_photo_items", true),
+            randomPhotoCount = obj.optInt("random_photo_count", 2).coerceIn(1, 3),
+            wakeUpCheckEnabled = obj.optBoolean("wake_up_check_enabled", false),
             watchSleepCheckEnabled = obj.optBoolean("watch_sleep_check_enabled", true),
             maxDeepSleepWaitMs = obj.optLong(
                 "max_deep_sleep_wait_ms",
@@ -212,6 +225,8 @@ object AlarmStoreJson {
         put("simon_config", encodeSimon(rt.simonConfig))
         put("resolved_photo_items", JSONArray(rt.resolvedPhotoItemKeys))
         put("completed_photo_count", rt.completedPhotoCount)
+        put("fallback_quote_count", rt.fallbackQuoteCount)
+        put("is_wake_up_check_escalation", rt.isWakeUpCheckEscalation)
         put("boot_count", rt.bootCount)
         put("timed_out_notice", rt.timedOutNotice)
     }
@@ -246,10 +261,28 @@ object AlarmStoreJson {
             simonConfig = if (simonObj != null) decodeSimon(simonObj) else SimonSaysConfig.defaultFor(type),
             resolvedPhotoItemKeys = photos,
             completedPhotoCount = obj.optInt("completed_photo_count", 0).coerceAtLeast(0),
+            fallbackQuoteCount = obj.optInt("fallback_quote_count", 0).coerceAtLeast(0),
+            isWakeUpCheckEscalation = obj.optBoolean("is_wake_up_check_escalation", false),
             bootCount = obj.optLong("boot_count", 0L),
             timedOutNotice = obj.optBoolean("timed_out_notice", false)
         )
     }
+
+    private fun encodePendingWakeUpCheck(check: PendingWakeUpCheck): JSONObject = JSONObject().apply {
+        put("alarm_id", check.alarmId)
+        put("alarm_label", check.alarmLabel)
+        put("fire_at_epoch_ms", check.fireAtEpochMs)
+        put("fire_at_elapsed_ms", check.fireAtElapsedMs)
+        put("boot_count", check.bootCount)
+    }
+
+    private fun decodePendingWakeUpCheck(obj: JSONObject): PendingWakeUpCheck = PendingWakeUpCheck(
+        alarmId = obj.getString("alarm_id"),
+        alarmLabel = obj.optString("alarm_label", "Guardian Alarm"),
+        fireAtEpochMs = obj.optLong("fire_at_epoch_ms", 0L),
+        fireAtElapsedMs = obj.optLong("fire_at_elapsed_ms", 0L),
+        bootCount = obj.optLong("boot_count", 0L)
+    )
 
     private fun encodeMorningLock(lock: MorningFocusLockState): JSONObject = JSONObject().apply {
         put("active_until_epoch_ms", lock.activeUntilEpochMs)

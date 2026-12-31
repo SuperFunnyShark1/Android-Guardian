@@ -91,17 +91,38 @@ class DeviceOwnerAndSelfHealTest {
         assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in lockdownPlan.userRestrictionsToAdd)
         assertTrue(UserManager.DISALLOW_FACTORY_RESET in lockdownPlan.userRestrictionsToAdd)
 
-        // Temporarily paused: interactive restrictions cleared, packages unsuspended, uninstall stays blocked
+        // Temporarily paused (YouTube & IG Reels ONLY): Adult DNS, restrictions, blocked sites/apps NEVER pause
+        val activeWithYoutube = DeviceOwnerPolicy.computeEnforcementPlan(
+            state = sampleState(),
+            nowEpochSec = now,
+            youtubeProxyDomains = listOf("yewtu.be", "piped.video"),
+            hiddenDefaultUrlPaths = listOf("store.steampowered.com/adultonly"),
+            morningFocusLockActive = true
+        )
+        assertTrue("yewtu.be" in activeWithYoutube.chromeUrlBlocklist)
+        assertTrue("instagram.com" in activeWithYoutube.chromeUrlBlocklist)
+
         val pausedPlan = DeviceOwnerPolicy.computeEnforcementPlan(
-            sampleState(pausedUntil = now + 900L, lockDebugging = true, lockReset = true),
-            now
+            state = sampleState(pausedUntil = now + 900L, lockDebugging = true, lockReset = true),
+            nowEpochSec = now,
+            youtubeProxyDomains = listOf("yewtu.be", "piped.video"),
+            hiddenDefaultUrlPaths = listOf("store.steampowered.com/adultonly"),
+            morningFocusLockActive = true
         )
         assertTrue(pausedPlan.uninstallBlocked)
-        assertFalse(pausedPlan.suspendBlockedPackages)
-        assertNull(pausedPlan.privateDnsHost)
-        assertTrue(pausedPlan.chromeUrlBlocklist.isEmpty())
-        assertTrue(pausedPlan.userRestrictionsToAdd.isEmpty())
-        assertTrue(pausedPlan.userRestrictionsToClear.containsAll(DeviceOwnerPolicy.ALL_MANAGED_RESTRICTIONS))
+        assertTrue(pausedPlan.suspendBlockedPackages)
+        assertEquals("adult-filter-dns.cleanbrowsing.org", pausedPlan.privateDnsHost)
+        assertTrue(UserManager.DISALLOW_CONFIG_PRIVATE_DNS in pausedPlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_APPS_CONTROL in pausedPlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in pausedPlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_FACTORY_RESET in pausedPlan.userRestrictionsToAdd)
+        // Blocked user domains & hidden paths stay enforced; YouTube proxies & Morning Focus domains pause
+        assertTrue("tiktok.com" in pausedPlan.chromeUrlBlocklist)
+        assertTrue("www.reddit.com" in pausedPlan.chromeUrlBlocklist)
+        assertTrue("store.steampowered.com/adultonly" in pausedPlan.chromeUrlBlocklist)
+        assertFalse("yewtu.be" in pausedPlan.chromeUrlBlocklist)
+        assertFalse("piped.video" in pausedPlan.chromeUrlBlocklist)
+        assertFalse("youtube.com" in pausedPlan.chromeUrlBlocklist)
     }
 
     @Test
@@ -294,8 +315,9 @@ class DeviceOwnerAndSelfHealTest {
         val completed = sampleState(setupCompleted = true)
         assertTrue(completed.isTamperGuardActive(now))
 
+        // YouTube/Reels pause must NEVER disarm Tamper Guard
         val pausedAfterSetup = sampleState(pausedUntil = now + 900L, setupCompleted = true)
-        assertFalse(pausedAfterSetup.isTamperGuardActive(now))
+        assertTrue(pausedAfterSetup.isTamperGuardActive(now))
     }
 
     @Test

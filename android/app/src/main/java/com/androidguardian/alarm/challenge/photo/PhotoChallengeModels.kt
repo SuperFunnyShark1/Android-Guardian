@@ -88,9 +88,83 @@ object PhotoChallengeCatalog {
 
     private val byKey: Map<String, PhotoChallengeItem> = ALL_ITEMS.associateBy { it.key }
 
+    /** Allowed 7-item pool for Pause Protection photo verification (3 random selected initially). */
+    val PAUSE_POOL_KEYS: List<String> = listOf(
+        "bible",
+        "cross",
+        "static_bicycle",
+        "painting",
+        "me_shirtless",
+        "golden_coin",
+        "kettlebell"
+    )
+
+    /** Allowed 6-item pool for Guardian Alarm wake-up photo verification (2 random selected initially). */
+    val ALARM_POOL_KEYS: List<String> = listOf(
+        "coffee_machine",
+        "electric_kettle",
+        "microwave",
+        "me_shirtless",
+        "soap_dispenser",
+        "toothbrush"
+    )
+
     fun find(key: String): PhotoChallengeItem? = byKey[key.trim().lowercase()]
 
     fun labelFor(key: String): String = find(key)?.displayName ?: key.replace('_', ' ')
+
+    fun pickRandomDistinct(
+        pool: List<String>,
+        count: Int,
+        rng: kotlin.random.Random = kotlin.random.Random.Default
+    ): List<String> {
+        if (pool.isEmpty() || count <= 0) return emptyList()
+        return pool.shuffled(rng).take(count.coerceAtMost(pool.size))
+    }
+
+    fun pickRandomPauseItems(
+        count: Int = 3,
+        rng: kotlin.random.Random = kotlin.random.Random.Default
+    ): List<String> = pickRandomDistinct(PAUSE_POOL_KEYS, count, rng)
+
+    fun pickRandomAlarmItems(
+        count: Int = 2,
+        rng: kotlin.random.Random = kotlin.random.Random.Default
+    ): List<String> = pickRandomDistinct(ALARM_POOL_KEYS, count, rng)
+
+    /**
+     * Replaces an unverified photo slot with [newItemKey] from [allowedPool], swapping
+     * cleanly if [newItemKey] is already assigned to another unverified slot so all slots
+     * stay distinct. Already-verified slots and items verified in other slots are immutable.
+     */
+    fun swapOrReplaceSlot(
+        currentSlots: List<String>,
+        verifiedIndices: Set<Int>,
+        slotIndex: Int,
+        newItemKey: String,
+        allowedPool: List<String>
+    ): List<String> {
+        val norm = newItemKey.trim().lowercase()
+        if (slotIndex !in currentSlots.indices) return currentSlots
+        if (slotIndex in verifiedIndices) return currentSlots
+        if (norm !in allowedPool) return currentSlots
+        if (currentSlots[slotIndex].equals(norm, ignoreCase = true)) return currentSlots
+        val verifiedKeys = verifiedIndices.mapNotNull { idx ->
+            currentSlots.getOrNull(idx)?.trim()?.lowercase()
+        }.toSet()
+        if (norm in verifiedKeys) return currentSlots
+
+        val mutable = currentSlots.toMutableList()
+        val existingOtherIdx = mutable.indexOfFirst { it.equals(norm, ignoreCase = true) }
+        if (existingOtherIdx >= 0) {
+            val prev = mutable[slotIndex]
+            mutable[slotIndex] = norm
+            mutable[existingOtherIdx] = prev
+        } else {
+            mutable[slotIndex] = norm
+        }
+        return mutable
+    }
 }
 
 data class PhotoVerificationResult(

@@ -100,11 +100,11 @@ class GuardianDnsVpnService : VpnService() {
             val state = repo.state.value
             val paused = state.isPaused(nowSec)
             val morningLockActive = repo.morningFocusLockRemainingMs(nowSec * 1000L) > 0L
-            val blocked = !paused && shouldSinkholeDomain(
+            val blocked = shouldSinkholeDomain(
                 qname = parsed.qname,
                 userDomains = state.blockedDomains,
-                youtubeGuardEnabled = state.youtubeGuardEnabled,
-                morningFocusLockActive = morningLockActive
+                youtubeGuardEnabled = state.youtubeGuardEnabled && !paused,
+                morningFocusLockActive = morningLockActive && !paused
             )
 
             val responseDns = if (blocked) {

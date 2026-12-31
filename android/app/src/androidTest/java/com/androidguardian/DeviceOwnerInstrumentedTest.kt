@@ -75,11 +75,13 @@ class DeviceOwnerInstrumentedTest {
             assertEquals(PrivateDnsFilterMode.ADULT.host, enforced.privateDnsHost)
             assertEquals(2, enforced.chromeBlockedDomainsCount)
 
-            // Verify paused state clears interactive restrictions while keeping uninstall blocked
+            // Verify paused state (YT & IG Reels only) keeps Adult DNS, restrictions, and blocked sites enforced
             val paused = manager.applyEnforcement(state.copy(pausedUntilEpochSec = nowSec + 900L), nowSec)
             assertTrue("uninstallBlocked must remain true while paused", paused.uninstallBlocked)
-            assertTrue("activeRestrictions must be empty while paused", paused.activeRestrictions.isEmpty())
-            assertEquals(0, paused.chromeBlockedDomainsCount)
+            assertTrue(UserManager.DISALLOW_CONFIG_PRIVATE_DNS in paused.activeRestrictions)
+            assertTrue(UserManager.DISALLOW_APPS_CONTROL in paused.activeRestrictions)
+            assertEquals(PrivateDnsFilterMode.ADULT.host, paused.privateDnsHost)
+            assertEquals(2, paused.chromeBlockedDomainsCount)
 
             // Re-apply active state and verify Accessibility self-heal when WRITE_SECURE_SETTINGS is granted
             val reEnforced = manager.applyEnforcement(state, nowSec)

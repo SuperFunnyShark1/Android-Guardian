@@ -1,36 +1,30 @@
 package com.androidguardian.alarm.ui
 
-import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.os.UserManager
+import android.speech.RecognizerIntent
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
-import android.view.Surface
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,15 +34,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,13 +51,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,33 +66,35 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
 import com.androidguardian.BuildConfig
+import com.androidguardian.alarm.challenge.AlarmChallengeSoundSynth
 import com.androidguardian.alarm.challenge.InactivityTimerController
 import com.androidguardian.alarm.challenge.SimonSaysPhase
 import com.androidguardian.alarm.challenge.SimonSaysStateMachine
 import com.androidguardian.alarm.challenge.SimonTapResult
-import com.androidguardian.alarm.challenge.photo.ExifBitmapHelper
+import com.androidguardian.alarm.challenge.SoundCue
+import com.androidguardian.alarm.challenge.SoundOrderPhase
+import com.androidguardian.alarm.challenge.SoundOrderStateMachine
+import com.androidguardian.alarm.challenge.SoundTapResult
 import com.androidguardian.alarm.challenge.photo.OnnxMobileClipPhotoVerifier
 import com.androidguardian.alarm.challenge.photo.PhotoChallengeCatalog
 import com.androidguardian.alarm.challenge.photo.ThresholdProfile
@@ -106,10 +104,14 @@ import com.androidguardian.alarm.model.ActiveAlarmRuntime
 import com.androidguardian.alarm.model.AlarmConstants
 import com.androidguardian.alarm.model.AlarmRuntimePhase
 import com.androidguardian.alarm.model.AlarmType
+import com.androidguardian.alarm.model.GuardianAlarm
 import com.androidguardian.alarm.model.SimonSaysConfig
 import com.androidguardian.alarm.service.AlarmRingingService
 import com.androidguardian.data.GuardianRepository
+import com.androidguardian.ui.components.MobileClipPhotoChallengeView
+import com.androidguardian.ui.components.SlideToActionBar
 import com.androidguardian.ui.screens.formatMmSs
+import com.androidguardian.ui.theme.AccentEmerald
 import com.androidguardian.ui.theme.AlarmGoldSurface
 import com.androidguardian.ui.theme.AlarmMutedGold
 import com.androidguardian.ui.theme.AndroidGuardianTheme
@@ -125,13 +127,30 @@ import com.androidguardian.ui.theme.ChSurfaceDeep
 import com.androidguardian.ui.theme.ChText
 import com.androidguardian.ui.theme.GuardianIcons
 import com.androidguardian.ui.theme.GuardianThemeMode
-import kotlinx.coroutines.Dispatchers
+import com.androidguardian.ui.theme.QuoteAttributionStyle
+import com.androidguardian.ui.theme.QuoteInputStyle
+import com.androidguardian.ui.theme.QuotePassageStyle
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
+import org.json.JSONObject
+import uniffi.guardian_bridge.challengeAdvanceJson
+import uniffi.guardian_bridge.challengeDevSkipEnabled
+import uniffi.guardian_bridge.challengeStartExactQuoteSessionJson
+import uniffi.guardian_bridge.verifySpokenQuoteJson
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val AlarmNoOpTextToolbar = object : TextToolbar {
+    override val status: TextToolbarStatus = TextToolbarStatus.Hidden
+    override fun hide() {}
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?
+    ) {}
+}
 
 /**
  * Full-screen lock-screen takeover activity for active Guardian Alarms and Alarm Challenges.
@@ -143,6 +162,7 @@ class AlarmRingingActivity : ComponentActivity() {
     private lateinit var store: DirectBootAlarmStore
     private val runtimeState = mutableStateOf<ActiveAlarmRuntime?>(null)
     private var lockTaskActive = false
+    private var audioManager: AudioManager? = null
 
     private val alarmReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -164,6 +184,7 @@ class AlarmRingingActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = DirectBootAlarmStore(applicationContext)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
         setShowWhenLocked(true)
         setTurnScreenOn(true)
@@ -216,8 +237,15 @@ class AlarmRingingActivity : ComponentActivity() {
                     onSnooze = {
                         AlarmRingingService.sendCommand(this, AlarmRingingService.ACTION_SNOOZE)
                     },
+                    onAdvanceToSoundOrder = {
+                        AlarmRingingService.sendCommand(this, AlarmRingingService.ACTION_ADVANCE_TO_SOUND_ORDER)
+                    },
                     onAdvanceToPhoto = {
                         AlarmRingingService.sendCommand(this, AlarmRingingService.ACTION_ADVANCE_TO_PHOTO)
+                    },
+                    onUpdatePhotoItems = { items ->
+                        AlarmRingingService.updatePhotoItems(this, items)
+                        reloadRuntime()
                     },
                     onPhotoItemAdvanced = { nextCompletedCount ->
                         store.mutate { cur ->
@@ -228,6 +256,13 @@ class AlarmRingingActivity : ComponentActivity() {
                             )
                         }
                         reloadRuntime()
+                    },
+                    onSkipPhotosToQuotes = { quoteCount ->
+                        AlarmRingingService.skipPhotoToQuotes(this, quoteCount)
+                        reloadRuntime()
+                    },
+                    onConfirmWakeUpCheck = {
+                        AlarmRingingService.sendCommand(this, AlarmRingingService.ACTION_CONFIRM_WAKEUP_CHECK)
                     },
                     onDismissAfterChallenge = {
                         AlarmRingingService.sendCommand(this, AlarmRingingService.ACTION_DISMISS_AFTER_CHALLENGE)
@@ -243,16 +278,35 @@ class AlarmRingingActivity : ComponentActivity() {
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (runtimeState.value?.isRingingOrChallenged() == true && (
-                keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
-                    keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
-                    keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
-                )
-        ) {
-            return true
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val rt = runtimeState.value
+        if (rt?.isRingingOrChallenged() == true) {
+            val keyCode = event.keyCode
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                val allowVolumeAdjust = rt.phase == AlarmRuntimePhase.RINGING ||
+                    rt.phase == AlarmRuntimePhase.IN_CHALLENGE_SOUND_ORDER ||
+                    rt.phase == AlarmRuntimePhase.IN_CHALLENGE_QUOTE_FALLBACK
+                if (allowVolumeAdjust && event.action == KeyEvent.ACTION_DOWN) {
+                    val dir = if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                        AudioManager.ADJUST_LOWER
+                    } else {
+                        AudioManager.ADJUST_RAISE
+                    }
+                    runCatching {
+                        audioManager?.adjustStreamVolume(
+                            AudioManager.STREAM_ALARM,
+                            dir,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    }
+                }
+                return true
+            }
         }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -326,8 +380,12 @@ private fun AlarmRingingRoot(
     onStartChallenge: () -> Unit,
     onUserInteraction: () -> Unit,
     onSnooze: () -> Unit,
+    onAdvanceToSoundOrder: () -> Unit,
     onAdvanceToPhoto: () -> Unit,
+    onUpdatePhotoItems: (List<String>) -> Unit,
     onPhotoItemAdvanced: (Int) -> Unit,
+    onSkipPhotosToQuotes: (Int) -> Unit,
+    onConfirmWakeUpCheck: () -> Unit,
     onDismissAfterChallenge: () -> Unit,
     onDevForceDismiss: () -> Unit
 ) {
@@ -350,8 +408,16 @@ private fun AlarmRingingRoot(
     }
 
     val isGolden = runtime.alarmType == AlarmType.IMPORTANT
-    val primaryAccent = if (isGolden) AlarmMutedGold else ChEmber
-    val cardBorderColor = if (isGolden) AlarmMutedGold.copy(alpha = 0.65f) else ChBorder
+    val isWakeUpConfirm = runtime.phase == AlarmRuntimePhase.WAKEUP_CHECK_CONFIRM
+    val primaryAccent = when {
+        isGolden -> AlarmMutedGold
+        else -> ChEmber
+    }
+    val cardBorderColor = when {
+        isGolden -> AlarmMutedGold.copy(alpha = 0.65f)
+        else -> ChBorder
+    }
+
     val verifier = remember(isUnlocked) {
         if (isUnlocked) {
             GuardianRepository.getInstance(context).alarmPhotoVerifier
@@ -366,11 +432,21 @@ private fun AlarmRingingRoot(
             }
         }
     }
-    val verifierStatus = remember(runtime.alarmInstanceId) { verifier.status() }
-    val verifierDetail = remember(runtime.alarmInstanceId) { verifier.statusDetail() }
+    val verifierStatus = remember(runtime.alarmInstanceId, runtime.phase) { verifier.status() }
+    val verifierDetail = remember(runtime.alarmInstanceId, runtime.phase) { verifier.statusDetail() }
 
-    val timerController = remember(runtime.alarmInstanceId) { InactivityTimerController() }
-    var remainingTimerMs by remember { mutableLongStateOf(AlarmConstants.CHALLENGE_IDLE_TIMEOUT_MS) }
+    val timerController = remember(runtime.alarmInstanceId, runtime.phase) {
+        InactivityTimerController(
+            if (isWakeUpConfirm) AlarmConstants.WAKEUP_CHECK_CONFIRM_WINDOW_MS
+            else AlarmConstants.CHALLENGE_IDLE_TIMEOUT_MS
+        )
+    }
+    var remainingTimerMs by remember(runtime.alarmInstanceId, runtime.phase) {
+        mutableLongStateOf(
+            if (isWakeUpConfirm) AlarmConstants.WAKEUP_CHECK_CONFIRM_WINDOW_MS
+            else AlarmConstants.CHALLENGE_IDLE_TIMEOUT_MS
+        )
+    }
     var lastPointerResetAtMs by remember { mutableLongStateOf(0L) }
     var useBackupHarderSimon by remember(runtime.alarmInstanceId) { mutableStateOf(false) }
 
@@ -430,11 +506,12 @@ private fun AlarmRingingRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header with Important (Golden) badge + 5-min countdown when in challenge
+            // Header with badge + countdown when in challenge or wakeup check
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -457,7 +534,11 @@ private fun AlarmRingingRoot(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (isGolden) "IMPORTANT (GOLDEN) ALARM" else "GUARDIAN ALARM",
+                            text = when {
+                                isWakeUpConfirm -> "15-MIN STILL-AWAKE CHECK"
+                                isGolden -> "IMPORTANT (GOLDEN) ALARM"
+                                else -> "GUARDIAN ALARM"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = primaryAccent
@@ -465,7 +546,7 @@ private fun AlarmRingingRoot(
                     }
                 }
 
-                if (runtime.isInChallenge()) {
+                if (runtime.isInChallenge() || isWakeUpConfirm) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = ChSurfaceDeep,
@@ -474,8 +555,9 @@ private fun AlarmRingingRoot(
                             if (remainingTimerMs <= 30_000L) ChCrimson else ChBorderStrong
                         )
                     ) {
+                        val timerPrefix = if (isWakeUpConfirm) "Confirm" else "Idle"
                         Text(
-                            text = "Idle ${formatMmSs((remainingTimerMs + 999L) / 1000L)}",
+                            text = "$timerPrefix ${formatMmSs((remainingTimerMs + 999L) / 1000L)}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (remainingTimerMs <= 30_000L) ChCrimson else ChText,
@@ -503,8 +585,21 @@ private fun AlarmRingingRoot(
                 AlarmRuntimePhase.IN_CHALLENGE_SIMON -> {
                     SimonSaysChallengeView(
                         key = "${runtime.alarmInstanceId}:simon",
-                        title = "Challenge 1 / 2 • Flashing Grid (Simon Says)",
+                        title = "Stage 1 of 3 · Flashing Grid (3×3 Simon Says)",
                         config = runtime.simonConfig,
+                        primaryAccent = primaryAccent,
+                        cardBorderColor = cardBorderColor,
+                        onInteraction = notifyInteraction,
+                        onCompleted = {
+                            onAdvanceToSoundOrder()
+                            onReloadRuntime()
+                        }
+                    )
+                }
+
+                AlarmRuntimePhase.IN_CHALLENGE_SOUND_ORDER -> {
+                    SoundOrderChallengeView(
+                        key = "${runtime.alarmInstanceId}:sound",
                         primaryAccent = primaryAccent,
                         cardBorderColor = cardBorderColor,
                         onInteraction = notifyInteraction,
@@ -530,33 +625,110 @@ private fun AlarmRingingRoot(
                             }
                         )
                     } else {
-                        PhotoVerificationChallengeView(
-                            runtime = runtime,
+                        val photoKeys = runtime.resolvedPhotoItemKeys.ifEmpty {
+                            GuardianAlarm.defaultPhotoItemsFor(runtime.alarmType)
+                        }
+                        var verifiedSet by remember(runtime.alarmInstanceId, photoKeys.size) {
+                            mutableStateOf(
+                                (0 until runtime.completedPhotoCount.coerceIn(0, photoKeys.size)).toSet()
+                            )
+                        }
+                        var activeSlotIdx by remember(runtime.alarmInstanceId, photoKeys.size) {
+                            mutableIntStateOf(
+                                photoKeys.indices.firstOrNull { it !in verifiedSet } ?: 0
+                            )
+                        }
+                        val remainingPhotoCount = (photoKeys.size - verifiedSet.size).coerceIn(1, 2)
+
+                        MobileClipPhotoChallengeView(
+                            headerTitle = "Stage 3 of 3 · Photo Verification",
+                            itemKeys = photoKeys,
+                            verifiedIndices = verifiedSet,
+                            currentIndex = activeSlotIdx,
+                            allowedPool = PhotoChallengeCatalog.ALARM_POOL_KEYS,
                             verifierStatus = verifierStatus,
                             verifierDetail = verifierDetail,
                             primaryAccent = primaryAccent,
                             cardBorderColor = cardBorderColor,
+                            skipButtonLabel = "Skip Photos (Complete $remainingPhotoCount Quote${if (remainingPhotoCount == 1) "" else "s"} Instead)",
+                            backupActionLabel = "Complete Backup Harder Simon Says (4×4 • 7 tiles • 2 rounds)",
                             onInteraction = notifyInteraction,
+                            onSelectSlot = { idx ->
+                                if (idx in photoKeys.indices && idx !in verifiedSet) {
+                                    activeSlotIdx = idx
+                                }
+                            },
+                            onReplaceSlot = { slotIdx, newKey ->
+                                val updated = PhotoChallengeCatalog.swapOrReplaceSlot(
+                                    currentSlots = photoKeys,
+                                    verifiedIndices = verifiedSet,
+                                    slotIndex = slotIdx,
+                                    newItemKey = newKey,
+                                    allowedPool = PhotoChallengeCatalog.ALARM_POOL_KEYS
+                                )
+                                onUpdatePhotoItems(updated)
+                            },
                             onVerifyBitmap = { bmp, itemKey ->
                                 verifier.verify(bmp, itemKey, ThresholdProfile.BALANCED)
                             },
-                            onPhotoItemAdvanced = onPhotoItemAdvanced,
-                            onStartBackupHarderSimon = {
+                            onSlotVerified = { slotIdx ->
+                                val nextVerified = verifiedSet + slotIdx
+                                verifiedSet = nextVerified
+                                val nextIdx = photoKeys.indices.firstOrNull { it !in nextVerified }
+                                if (nextIdx == null) {
+                                    verifier.unload()
+                                    onDismissAfterChallenge()
+                                } else {
+                                    activeSlotIdx = nextIdx
+                                    onPhotoItemAdvanced(nextVerified.size)
+                                }
+                            },
+                            onSkipPhotos = {
+                                verifier.unload()
+                                onSkipPhotosToQuotes(remainingPhotoCount)
+                            },
+                            onBackupAction = {
                                 notifyInteraction()
                                 useBackupHarderSimon = true
                             },
-                            onAllPhotosPassed = {
-                                verifier.unload()
-                                onDismissAfterChallenge()
-                            },
                             onDevSimulatePhotoPass = {
                                 if (BuildConfig.DEBUG) {
-                                    verifier.unload()
-                                    onDismissAfterChallenge()
+                                    val nextVerified = verifiedSet + activeSlotIdx
+                                    verifiedSet = nextVerified
+                                    val nextIdx = photoKeys.indices.firstOrNull { it !in nextVerified }
+                                    if (nextIdx == null) {
+                                        verifier.unload()
+                                        onDismissAfterChallenge()
+                                    } else {
+                                        activeSlotIdx = nextIdx
+                                        onPhotoItemAdvanced(nextVerified.size)
+                                    }
                                 }
                             }
                         )
                     }
+                }
+
+                AlarmRuntimePhase.IN_CHALLENGE_QUOTE_FALLBACK -> {
+                    val qCount = runtime.fallbackQuoteCount.coerceIn(1, 2)
+                    AlarmQuoteFallbackChallengeView(
+                        key = "${runtime.alarmInstanceId}:quotes:$qCount",
+                        quoteCount = qCount,
+                        primaryAccent = primaryAccent,
+                        cardBorderColor = cardBorderColor,
+                        onInteraction = notifyInteraction,
+                        onCompleted = onDismissAfterChallenge
+                    )
+                }
+
+                AlarmRuntimePhase.WAKEUP_CHECK_CONFIRM -> {
+                    WakeUpCheckConfirmContent(
+                        runtime = runtime,
+                        remainingMs = remainingTimerMs,
+                        primaryAccent = primaryAccent,
+                        cardBorderColor = cardBorderColor,
+                        onConfirmWakeUpCheck = onConfirmWakeUpCheck
+                    )
                 }
 
                 else -> Unit
@@ -625,7 +797,7 @@ private fun RingingAlertContent(
                     border = BorderStroke(1.dp, ChCrimson)
                 ) {
                     Text(
-                        text = "Challenge timed out — tap below to retry",
+                        text = "Challenge timed out after 2 min of inactivity — slide below to retry",
                         style = MaterialTheme.typography.labelMedium,
                         color = ChCrimson,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -641,7 +813,7 @@ private fun RingingAlertContent(
                 )
             }
             Text(
-                text = "Complete Simon Says + Photo Verification to dismiss and activate 30m Morning Focus Lock.",
+                text = "Volume buttons lower sound temporarily (+1 intensity every 2s to max). Sliding stops alarm sound and starts: 3×3 Grid → 4-Sound Order → 2 Photos (or 2 Quotes), with a 2-min inactivity timer.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ChMuted,
                 textAlign = TextAlign.Center
@@ -649,21 +821,13 @@ private fun RingingAlertContent(
         }
     }
 
-    Button(
-        onClick = onStartChallenge,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = primaryAccent,
-            contentColor = Color(0xFF0A0803)
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-    ) {
-        Text(
-            text = if (runtime.timedOutNotice) "Retry Wake-Up Challenge" else "Start Wake-Up Challenge",
-            fontWeight = FontWeight.Bold
-        )
-    }
+    SlideToActionBar(
+        label = if (runtime.timedOutNotice) "Slide to Retry Wake-Up Challenge" else "Slide to Start Wake-Up Challenge",
+        accentColor = primaryAccent,
+        resetKey = "${runtime.alarmInstanceId}:${runtime.lastInteractionEpochMs}:${runtime.timedOutNotice}",
+        confirmedLabel = "Starting Challenge...",
+        onConfirmed = onStartChallenge
+    )
 
     if (!runtime.snoozeUsed) {
         OutlinedButton(
@@ -673,18 +837,67 @@ private fun RingingAlertContent(
             modifier = Modifier.fillMaxWidth()
         ) {
             Icon(GuardianIcons.Snooze, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(8.dp))
-            Text("Snooze (10 min — 1 use only)")
+            Text("  Snooze (10 min — 1 use only)")
         }
     } else {
         Text(
-            text = "Snooze already used for this alarm occurrence.",
+            text = "Snooze unavailable for this alarm occurrence.",
             style = MaterialTheme.typography.labelMedium,
             color = ChMuted,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+@Composable
+private fun WakeUpCheckConfirmContent(
+    runtime: ActiveAlarmRuntime,
+    remainingMs: Long,
+    primaryAccent: Color,
+    cardBorderColor: Color,
+    onConfirmWakeUpCheck: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ChSurface),
+        border = BorderStroke(1.5.dp, primaryAccent),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = formatMmSs((remainingMs + 999L) / 1000L),
+                fontSize = 52.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (remainingMs <= 30_000L) ChCrimson else primaryAccent
+            )
+            Text(
+                text = runtime.alarmLabel.ifBlank { "15-Minute Still-Awake Check" },
+                style = MaterialTheme.typography.headlineSmall,
+                color = ChText,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "Slide the confirmation bar below within 3 minutes to prove you are still awake. Otherwise a normal Guardian Alarm will activate and require completing all challenges.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ChMuted,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+
+    SlideToActionBar(
+        label = "Slide to Confirm I'm Awake",
+        accentColor = AccentEmerald,
+        resetKey = "${runtime.alarmInstanceId}:wakeup",
+        confirmedLabel = "Confirmed!",
+        onConfirmed = onConfirmWakeUpCheck
+    )
 }
 
 @Composable
@@ -766,7 +979,7 @@ private fun SimonSaysChallengeView(
                 SimonSaysPhase.AWAITING_INPUT -> "Tap in exact order (${snap.inputProgress} / ${snap.sequenceLength})"
                 SimonSaysPhase.ERROR_FLASH -> "Wrong tile! Regenerating new sequence..."
                 SimonSaysPhase.ROUND_CLEARED -> "Round cleared! Preparing next round..."
-                SimonSaysPhase.COMPLETED -> "Simon Says Complete!"
+                SimonSaysPhase.COMPLETED -> "Stage 1 Complete!"
             }
             Text(
                 text = statusPrompt,
@@ -832,58 +1045,392 @@ private fun SimonSaysChallengeView(
 }
 
 @Composable
-private fun PhotoVerificationChallengeView(
-    runtime: ActiveAlarmRuntime,
-    verifierStatus: VerifierStatus,
-    verifierDetail: String,
+private fun SoundOrderChallengeView(
+    key: String,
     primaryAccent: Color,
     cardBorderColor: Color,
     onInteraction: () -> Unit,
-    onVerifyBitmap: suspend (Bitmap, String) -> com.androidguardian.alarm.challenge.photo.PhotoVerificationResult,
-    onPhotoItemAdvanced: (Int) -> Unit,
-    onStartBackupHarderSimon: () -> Unit,
-    onAllPhotosPassed: () -> Unit,
-    onDevSimulatePhotoPass: () -> Unit
+    onCompleted: () -> Unit
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    val machine = remember(key) { SoundOrderStateMachine() }
+    val synth = remember(key) { AlarmChallengeSoundSynth() }
+    var snap by remember(machine) { mutableStateOf(machine.snapshot()) }
+    var playingStepNum by remember(machine) { mutableIntStateOf(0) }
+    var previewLitCue by remember(machine) { mutableStateOf<SoundCue?>(null) }
+    var isPreviewingAll by remember(machine) { mutableStateOf(false) }
 
-    val itemKeys = remember(runtime.alarmInstanceId) {
-        runtime.resolvedPhotoItemKeys.ifEmpty {
-            com.androidguardian.alarm.model.GuardianAlarm.defaultPhotoItemsFor(runtime.alarmType)
+    DisposableEffect(synth) {
+        onDispose { synth.release() }
+    }
+
+    LaunchedEffect(snap.phase, snap.attemptCount, snap.targetOrder) {
+        when (snap.phase) {
+            SoundOrderPhase.PLAYING_SEQUENCE -> {
+                isPreviewingAll = false
+                previewLitCue = null
+                delay(350L)
+                snap.targetOrder.forEachIndexed { idx, cue ->
+                    playingStepNum = idx + 1
+                    synth.playCue(cue)
+                    delay(synth.durationMs(cue) + 260L)
+                }
+                playingStepNum = 0
+                snap = machine.onSequencePlaybackFinished()
+            }
+            SoundOrderPhase.ERROR_FLASH -> {
+                runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                delay(700L)
+                snap = machine.onErrorFlashFinished()
+            }
+            SoundOrderPhase.COMPLETED -> {
+                delay(260L)
+                onCompleted()
+            }
+            SoundOrderPhase.WAITING_INPUT -> Unit
         }
     }
-    var currentIndex by remember(runtime.alarmInstanceId) {
-        mutableIntStateOf(runtime.completedPhotoCount.coerceIn(0, (itemKeys.size - 1).coerceAtLeast(0)))
-    }
-    val targetKey = itemKeys.getOrElse(currentIndex) { itemKeys.first() }
-    val targetItem = remember(targetKey) { PhotoChallengeCatalog.find(targetKey) }
 
-    var hasCameraPerm by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val cameraPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasCameraPerm = granted
-        onInteraction()
+    LaunchedEffect(isPreviewingAll) {
+        if (!isPreviewingAll) return@LaunchedEffect
+        for (cue in SoundCue.entries) {
+            previewLitCue = cue
+            synth.playCue(cue)
+            delay(synth.durationMs(cue) + 200L)
+        }
+        previewLitCue = null
+        isPreviewingAll = false
     }
 
-    var useFrontCamera by remember(targetKey) { mutableStateOf(targetItem?.preferFrontCamera == true) }
-    var flashOn by remember { mutableStateOf(false) }
-    var capturedBitmap by remember(targetKey) { mutableStateOf<Bitmap?>(null) }
-    var isVerifying by remember { mutableStateOf(false) }
-    var feedback by remember(targetKey) { mutableStateOf<String?>(null) }
-    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ChSurface),
+        border = BorderStroke(1.dp, cardBorderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Stage 2 of 3 · 4-Sound Order Memory",
+                style = MaterialTheme.typography.titleMedium,
+                color = primaryAccent
+            )
+            Text(
+                text = "Listen to the 4 distinct sounds played in a random order, then tap them back in exact order.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ChMuted
+            )
+            val statusPrompt = when (snap.phase) {
+                SoundOrderPhase.PLAYING_SEQUENCE ->
+                    "Listening carefully... playing sound $playingStepNum / ${snap.totalCues}"
+                SoundOrderPhase.WAITING_INPUT ->
+                    "Tap in exact heard order (${snap.inputProgress} / ${snap.totalCues})"
+                SoundOrderPhase.ERROR_FLASH ->
+                    "Wrong sound! Generating a new random order..."
+                SoundOrderPhase.COMPLETED ->
+                    "4-Sound Order Complete!"
+            }
+            Text(
+                text = statusPrompt,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (snap.phase == SoundOrderPhase.ERROR_FLASH) ChCrimson else ChText
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    enabled = snap.phase == SoundOrderPhase.WAITING_INPUT && !isPreviewingAll,
+                    onClick = {
+                        onInteraction()
+                        snap = machine.requestReplaySequence()
+                    },
+                    border = BorderStroke(1.dp, ChBorderStrong),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Replay Target Order", color = ChText)
+                }
+                OutlinedButton(
+                    enabled = snap.phase == SoundOrderPhase.WAITING_INPUT && !isPreviewingAll,
+                    onClick = {
+                        onInteraction()
+                        isPreviewingAll = true
+                    },
+                    border = BorderStroke(1.dp, ChBorderStrong),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Preview Pads", color = ChEmber)
+                }
+            }
+        }
+    }
+
+    val cues = SoundCue.entries
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        cues.chunked(2).forEach { rowCues ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                rowCues.forEach { cue ->
+                    val enteredIdx = snap.enteredOrder.indexOf(cue)
+                    val isWrong = snap.phase == SoundOrderPhase.ERROR_FLASH && snap.lastWrongCue == cue
+                    val isLit = previewLitCue == cue
+                    val isDone = enteredIdx >= 0
+                    val bg = when {
+                        isWrong -> ChCrimson.copy(alpha = 0.25f)
+                        isLit -> primaryAccent.copy(alpha = 0.28f)
+                        isDone -> AccentEmerald.copy(alpha = 0.16f)
+                        else -> ChBtnFill
+                    }
+                    val border = when {
+                        isWrong -> ChCrimson
+                        isLit -> primaryAccent
+                        isDone -> AccentEmerald
+                        else -> ChBorderStrong
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = bg),
+                        border = BorderStroke(1.5.dp, border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(104.dp)
+                            .clickable(enabled = snap.phase == SoundOrderPhase.WAITING_INPUT && !isPreviewingAll && !isDone) {
+                                onInteraction()
+                                synth.playCue(cue)
+                                runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+                                val res = machine.onCueTapped(cue)
+                                snap = machine.snapshot()
+                                if (res == SoundTapResult.COMPLETED) {
+                                    onCompleted()
+                                }
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = cue.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDone) AccentEmerald else ChText
+                            )
+                            Text(
+                                text = if (isDone) "Step #${enteredIdx + 1}" else cue.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isDone) AccentEmerald else ChMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (BuildConfig.DEBUG) {
+        OutlinedButton(
+            onClick = {
+                onInteraction()
+                onCompleted()
+            },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = ChMuted),
+            border = BorderStroke(1.dp, ChBorderStrong),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("DEV: Pass 4-Sound Order")
+        }
+    }
+}
+
+private data class EmbeddedQuoteStepState(
+    val sessionId: String,
+    val currentQuoteIndex: Int,
+    val totalQuotes: Int,
+    val quoteText: String,
+    val quoteAttribution: String,
+    val quoteCategory: String,
+    val audioFile: String?,
+    val stepName: String,
+    val segmentIndex: Int,
+    val totalSegments: Int,
+    val expectedSegmentText: String?,
+    val micSkipApplied: Boolean,
+    val feedback: String? = null
+)
+
+@Composable
+private fun AlarmQuoteFallbackChallengeView(
+    key: String,
+    quoteCount: Int,
+    primaryAccent: Color,
+    cardBorderColor: Color,
+    onInteraction: () -> Unit,
+    onCompleted: () -> Unit
+) {
+    val context = LocalContext.current
+    var quoteState by remember(key) { mutableStateOf<EmbeddedQuoteStepState?>(null) }
+    var initError by remember(key) { mutableStateOf<String?>(null) }
+    var typedInput by remember(quoteState?.sessionId, quoteState?.currentQuoteIndex, quoteState?.stepName, quoteState?.segmentIndex) {
+        mutableStateOf("")
+    }
+    var speechStartMs by remember { mutableLongStateOf(0L) }
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    val devSkipAllowed = remember {
+        BuildConfig.DEBUG && runCatching { challengeDevSkipEnabled() }.getOrDefault(false)
+    }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { capturedBitmap?.recycle() }
+            player?.release()
+            player = null
         }
+    }
+
+    fun parseEmbeddedSession(rawJson: String, feedback: String? = null): EmbeddedQuoteStepState {
+        val obj = JSONObject(rawJson)
+        val q = obj.getJSONObject("current_quote")
+        val segmentsJson = q.optJSONArray("segments")
+        val segments = if (segmentsJson != null) {
+            List(segmentsJson.length()) { i -> segmentsJson.optString(i) }
+        } else {
+            emptyList()
+        }
+        val stepObj = obj.optJSONObject("current_step")
+        val stepName = stepObj?.optString("step_type")?.takeIf { it.isNotBlank() } ?: "type_segment"
+        val segIdx = stepObj?.optInt("segment_index", 0) ?: 0
+        val totalSegs = stepObj?.optInt("total_segments", segments.size.coerceAtLeast(1)) ?: segments.size.coerceAtLeast(1)
+        val expectedSegText = stepObj?.optString("expected_text")?.takeIf { it.isNotBlank() }
+            ?: segments.getOrNull(segIdx)
+        val catRaw = q.optString("category", "bible").lowercase()
+        val catDisplay = when (catRaw) {
+            "bible" -> "Bible"
+            "stoic" -> "Stoic"
+            "dostoevsky" -> "Dostoevsky"
+            "western_classic" -> "Western Classic"
+            else -> catRaw
+        }
+        return EmbeddedQuoteStepState(
+            sessionId = obj.getString("session_id"),
+            currentQuoteIndex = obj.optInt("current_quote_index", 0),
+            totalQuotes = obj.optInt("total_quotes", quoteCount),
+            quoteText = q.optString("text"),
+            quoteAttribution = listOfNotNull(
+                q.optString("author").takeIf { it.isNotBlank() },
+                q.optString("work").takeIf { it.isNotBlank() },
+                q.optString("reference").takeIf { it.isNotBlank() }
+            ).joinToString(" — "),
+            quoteCategory = catDisplay,
+            audioFile = q.optString("audio_file").takeIf { it.isNotBlank() },
+            stepName = stepName,
+            segmentIndex = segIdx,
+            totalSegments = totalSegs,
+            expectedSegmentText = expectedSegText,
+            micSkipApplied = obj.optBoolean("mic_skip_penalty_applied", false),
+            feedback = feedback
+        )
+    }
+
+    fun submitJson(submissionJson: String) {
+        val cur = quoteState ?: return
+        onInteraction()
+        val nowSecs = (System.currentTimeMillis() / 1000L).coerceAtLeast(1L).toULong()
+        runCatching {
+            challengeAdvanceJson(cur.sessionId, submissionJson, nowSecs)
+        }.onSuccess { raw ->
+            val obj = JSONObject(raw)
+            when (obj.optString("status")) {
+                "completed" -> onCompleted()
+                "in_progress" -> {
+                    quoteState = parseEmbeddedSession(obj.getJSONObject("session").toString())
+                }
+            }
+        }.onFailure { err ->
+            quoteState = cur.copy(feedback = err.message ?: "Step rejected")
+        }
+    }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val transcript = matches?.firstOrNull().orEmpty()
+            val duration = (System.currentTimeMillis() - speechStartMs).coerceAtLeast(1000L)
+            val cur = quoteState ?: return@rememberLauncherForActivityResult
+            runCatching {
+                verifySpokenQuoteJson(
+                    expectedText = cur.quoteText,
+                    transcript = transcript,
+                    speechDurationMs = duration.toULong(),
+                    totalRecordingMs = duration.toULong(),
+                    referenceAudioDurationMs = null,
+                    vadSpeechRatio = null,
+                    engineName = "android.speech.SpeechRecognizer"
+                )
+            }.onSuccess { vRaw ->
+                val parsed = JSONObject(vRaw)
+                if (parsed.optBoolean("passed", false)) {
+                    val out = JSONObject().apply {
+                        put("transcript", transcript)
+                        put("speech_duration_ms", duration)
+                        put("total_recording_ms", duration)
+                        put("vad_speech_ratio", JSONObject.NULL)
+                        put("engine_name", "android.speech.SpeechRecognizer")
+                    }
+                    submitJson(JSONObject().apply {
+                        put("kind", "speech_verified")
+                        put("output", out)
+                    }.toString())
+                } else {
+                    val reason = parsed.optJSONObject("failure")?.optString("reason") ?: "Speech did not match"
+                    quoteState = cur.copy(feedback = "Speech check failed ($reason). Try again or skip mic.")
+                }
+            }.onFailure {
+                quoteState = cur.copy(feedback = "Speech verify error: ${it.message}")
+            }
+        }
+    }
+
+    LaunchedEffect(key, quoteCount) {
+        val nowSecs = (System.currentTimeMillis() / 1000L).coerceAtLeast(1L).toULong()
+        runCatching {
+            challengeStartExactQuoteSessionJson(
+                actionKind = "alarm_photo_skip",
+                targetValue = "",
+                quoteCount = quoteCount.toUInt(),
+                nowSecs = nowSecs
+            )
+        }.onSuccess { raw ->
+            quoteState = parseEmbeddedSession(raw)
+        }.onFailure { err ->
+            initError = err.message ?: "Failed to initialize quote fallback session"
+        }
+    }
+
+    if (initError != null) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
+            border = BorderStroke(1.dp, ChCrimson),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Quote Fallback Unavailable: $initError", color = ChCrimson)
+            }
+        }
+        return
+    }
+
+    val cur = quoteState ?: run {
+        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = primaryAccent)
+        }
+        return
     }
 
     Card(
@@ -893,303 +1440,166 @@ private fun PhotoVerificationChallengeView(
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Challenge 2 / 2 • Photo Verification (${currentIndex + 1} / ${itemKeys.size})",
+                text = "Stage 3 of 3 · Photo Skip Replacement (${cur.currentQuoteIndex + 1} / ${cur.totalQuotes} • ${cur.quoteCategory})",
                 style = MaterialTheme.typography.titleMedium,
                 color = primaryAccent
             )
             Text(
-                text = "Target: ${targetItem?.displayName ?: PhotoChallengeCatalog.labelFor(targetKey)}",
-                style = MaterialTheme.typography.titleSmall,
-                color = ChText
-            )
-            Text(
-                text = targetItem?.hint ?: "Frame the requested object squarely inside the center box.",
+                text = "Complete ${cur.totalQuotes} quote${if (cur.totalQuotes == 1) "" else "s"} to dismiss the alarm.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ChMuted
             )
         }
     }
 
-    if (verifierStatus != VerifierStatus.READY) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
-            border = BorderStroke(1.dp, ChCrimson),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = verifierDetail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ChText
-                )
-                Text(
-                    text = "Camera preview remains available below for framing checks. In release builds, dismissal substitutes a harder backup Simon Says round (4×4 • 7 tiles • 2 rounds).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ChMuted
-                )
-                Button(
-                    onClick = onStartBackupHarderSimon,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = primaryAccent,
-                        contentColor = Color(0xFF0A0803)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Complete Backup Harder Simon Says (4×4 • 7 tiles • 2 rounds)")
-                }
-                if (BuildConfig.DEBUG) {
-                    OutlinedButton(
-                        onClick = onDevSimulatePhotoPass,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ChText),
-                        border = BorderStroke(1.dp, ChBorderStrong),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("DEV: Simulate Photo Pass")
-                    }
-                }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ChSurface),
+        border = BorderStroke(1.dp, ChBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        DisableSelection {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(cur.quoteText, style = QuotePassageStyle.copy(color = ChText))
+                Text(cur.quoteAttribution, style = QuoteAttributionStyle.copy(color = primaryAccent))
             }
         }
     }
 
-    if (!hasCameraPerm) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = ChSurface),
-            border = BorderStroke(1.dp, ChBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Camera permission is needed for live Photo Verification.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ChText
-                )
-                Button(
-                    onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Grant Camera Permission")
-                }
-            }
+    val normalizedAudioPath = remember(cur.audioFile) {
+        cur.audioFile?.trimStart('/')?.let { raw ->
+            if (raw.startsWith("audio/")) raw else "audio/$raw"
         }
-    } else if (capturedBitmap != null) {
-        val bmp = capturedBitmap!!
-        Card(
-            colors = CardDefaults.cardColors(containerColor = ChSurface),
-            border = BorderStroke(1.dp, cardBorderColor),
-            modifier = Modifier.fillMaxWidth()
+    }
+    val audioAvailable = remember(normalizedAudioPath) {
+        if (normalizedAudioPath.isNullOrBlank()) false else runCatching {
+            context.assets.open(normalizedAudioPath).use { true }
+        }.getOrDefault(false)
+    }
+    if (audioAvailable && normalizedAudioPath != null) {
+        OutlinedButton(
+            onClick = {
+                onInteraction()
+                val activePlayer = player ?: ExoPlayer.Builder(context).build().also { player = it }
+                activePlayer.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///$normalizedAudioPath")))
+                activePlayer.prepare()
+                activePlayer.play()
+            },
+            border = BorderStroke(1.dp, ChBorderStrong)
         ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Captured challenge photo",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            onInteraction()
-                            runCatching { capturedBitmap?.recycle() }
-                            capturedBitmap = null
-                            feedback = null
-                        },
-                        border = BorderStroke(1.dp, ChBorderStrong),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Retake", color = ChText)
-                    }
-                    Button(
-                        enabled = !isVerifying && verifierStatus == VerifierStatus.READY,
-                        onClick = {
-                            onInteraction()
-                            isVerifying = true
-                            feedback = null
-                            scope.launch {
-                                val res = onVerifyBitmap(bmp, targetKey)
-                                isVerifying = false
-                                if (res.passed) {
-                                    runCatching { capturedBitmap?.recycle() }
-                                    capturedBitmap = null
-                                    if (currentIndex + 1 >= itemKeys.size) {
-                                        onAllPhotosPassed()
-                                    } else {
-                                        currentIndex += 1
-                                        onPhotoItemAdvanced(currentIndex)
-                                        feedback = "Item verified! Next: ${PhotoChallengeCatalog.labelFor(itemKeys[currentIndex])}"
-                                    }
-                                } else {
-                                    feedback = res.reason
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = primaryAccent,
-                            contentColor = Color(0xFF0A0803)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (isVerifying) "Verifying..." else "Verify Photo")
-                    }
-                }
-            }
+            Text("Play / Replay Audio", color = ChText)
         }
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(3f / 4f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color.Black)
-                .border(1.dp, cardBorderColor, RoundedCornerShape(14.dp))
-        ) {
-            val previewView = remember { PreviewView(context) }
+    }
 
-            LaunchedEffect(useFrontCamera, flashOn) {
-                val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-                cameraProviderFuture.addListener({
-                    val provider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
-                    val selector = if (useFrontCamera) {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    }
-                    val preview = Preview.Builder().build().apply {
-                        setSurfaceProvider(previewView.surfaceProvider)
-                    }
-                    val capture = ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
-                        .setFlashMode(if (flashOn && !useFrontCamera) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
-                        .build()
-                    runCatching {
-                        provider.unbindAll()
-                        provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
-                        imageCapture = capture
-                    }.onFailure { err ->
-                        feedback = "Camera unavailable: ${err.message}"
-                    }
-                }, ContextCompat.getMainExecutor(context))
-            }
-
-            AndroidView(
-                factory = { previewView },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Centered square encoder crop guide box
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth(0.78f)
-                    .aspectRatio(1f)
-                    .border(2.dp, primaryAccent.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
-                    .semantics { contentDescription = "Square photo framing guide" }
-            )
-
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = {
-                        onInteraction()
-                        flashOn = !flashOn
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(ChBgBlack.copy(alpha = 0.72f))
-                ) {
-                    Icon(
-                        imageVector = if (flashOn) GuardianIcons.FlashOn else GuardianIcons.FlashOff,
-                        contentDescription = "Toggle flash",
-                        tint = ChText
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        onInteraction()
-                        useFrontCamera = !useFrontCamera
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(ChBgBlack.copy(alpha = 0.72f))
-                ) {
-                    Icon(
-                        imageVector = GuardianIcons.FlipCamera,
-                        contentDescription = "Flip camera",
-                        tint = ChText
-                    )
-                }
-            }
-
+    when (cur.stepName) {
+        "listen_audio" -> {
             Button(
-                enabled = imageCapture != null,
+                onClick = {
+                    submitJson(JSONObject().apply { put("kind", "audio_listened") }.toString())
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = primaryAccent, contentColor = Color(0xFF0A0803)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("I Listened — Continue", fontWeight = FontWeight.Bold)
+            }
+        }
+        "speak_quote" -> {
+            Button(
                 onClick = {
                     onInteraction()
-                    val cap = imageCapture ?: return@Button
-                    val photoFile = File(
-                        context.createDeviceProtectedStorageContext().cacheDir,
-                        "alarm_photo_capture.jpg"
-                    )
-                    val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
-                    cap.takePicture(
-                        outputOptions,
-                        ContextCompat.getMainExecutor(context),
-                        object : ImageCapture.OnImageSavedCallback {
-                            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                scope.launch {
-                                    val decoded = withContext(Dispatchers.IO) {
-                                        try {
-                                            ExifBitmapHelper.decodeAndRotateFile(photoFile)
-                                        } finally {
-                                            runCatching { photoFile.delete() }
-                                        }
-                                    }
-                                    if (decoded != null) {
-                                        runCatching { capturedBitmap?.recycle() }
-                                        capturedBitmap = decoded
-                                        feedback = null
-                                    } else {
-                                        feedback = "Failed to decode captured photo."
-                                    }
-                                }
-                            }
-
-                            override fun onError(exception: ImageCaptureException) {
-                                runCatching { photoFile.delete() }
-                                feedback = "Capture failed: ${exception.message}"
-                            }
-                        }
+                    speechStartMs = System.currentTimeMillis()
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.ENGLISH.toLanguageTag())
+                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Read the quote aloud")
+                    }
+                    runCatching { speechLauncher.launch(intent) }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = primaryAccent, contentColor = Color(0xFF0A0803)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Speak Quote Aloud", fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = {
+                    submitJson(JSONObject().apply { put("kind", "skip_microphone") }.toString())
+                },
+                border = BorderStroke(1.dp, ChBorderStrong),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (cur.micSkipApplied) "Skip Mic Step"
+                    else "Skip Mic (+1 Extra Quote, once per session)",
+                    color = ChText
+                )
+            }
+        }
+        else -> {
+            Text(
+                text = "Type Segment ${cur.segmentIndex + 1} / ${cur.totalSegments}",
+                style = MaterialTheme.typography.labelMedium,
+                color = primaryAccent
+            )
+            cur.expectedSegmentText?.let { seg ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
+                    border = BorderStroke(1.dp, ChBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    DisableSelection {
+                        Text(
+                            text = seg,
+                            style = QuoteInputStyle.copy(color = ChText),
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalTextToolbar provides AlarmNoOpTextToolbar) {
+                OutlinedTextField(
+                    value = typedInput,
+                    onValueChange = {
+                        onInteraction()
+                        typedInput = it
+                    },
+                    textStyle = QuoteInputStyle.copy(color = ChText),
+                    label = { Text("Type current segment") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Button(
+                onClick = {
+                    submitJson(
+                        JSONObject().apply {
+                            put("kind", "segment_typed")
+                            put("text", typedInput)
+                        }.toString()
                     )
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = primaryAccent,
-                    contentColor = Color(0xFF0A0803)
-                ),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(14.dp)
+                enabled = typedInput.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryAccent, contentColor = Color(0xFF0A0803)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(GuardianIcons.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Capture Photo", fontWeight = FontWeight.Bold)
+                Text("Verify Segment", fontWeight = FontWeight.Bold)
             }
         }
     }
 
-    feedback?.let { msg ->
-        Text(
-            text = msg,
-            style = MaterialTheme.typography.bodyMedium,
-            color = ChEmber
-        )
+    cur.feedback?.let { msg ->
+        Text(msg, style = MaterialTheme.typography.bodySmall, color = ChCrimson)
+    }
+
+    if (devSkipAllowed) {
+        OutlinedButton(
+            onClick = {
+                submitJson(JSONObject().apply { put("kind", "dev_skip_step") }.toString())
+            },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = ChMuted),
+            border = BorderStroke(1.dp, ChBorderStrong),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("DEV SKIP QUOTE STEP")
+        }
     }
 }

@@ -9,6 +9,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.androidguardian.BuildConfig
+import com.androidguardian.alarm.challenge.photo.PhotoChallengeCatalog
+import com.androidguardian.alarm.challenge.photo.PhotoVerificationResult
+import com.androidguardian.alarm.challenge.photo.ThresholdProfile
 import com.androidguardian.alarm.challenge.photo.VerifierStatus
 import com.androidguardian.alarm.data.AlarmMutationCheck
 import com.androidguardian.alarm.model.AlarmStoreSnapshot
@@ -49,6 +52,7 @@ import uniffi.guardian_bridge.BudgetStatusDto
 import uniffi.guardian_bridge.challengeAdvanceJson
 import uniffi.guardian_bridge.challengeDevSkipEnabled
 import uniffi.guardian_bridge.challengeInactivityTimeoutSecs
+import uniffi.guardian_bridge.challengeStartExactQuoteSessionJson
 import uniffi.guardian_bridge.challengeStartSessionJson
 import uniffi.guardian_bridge.extractYtVideoId
 import uniffi.guardian_bridge.hmacGenerateKeyHex
@@ -100,8 +104,20 @@ data class ActiveChallengeState(
     val micSkipApplied: Boolean,
     val lastFeedback: String? = null,
     val lastWordDiffJson: String? = null,
+    val notice: String? = null,
     val expiresAtEpochSec: Long
 )
+
+data class PausePhotoChallengeState(
+    val minutes: Int = 15,
+    val actionLabel: String = "Pause YouTube & Reels (15 min)",
+    val itemKeys: List<String>,
+    val verifiedIndices: Set<Int> = emptySet(),
+    val currentIndex: Int = 0
+) {
+    val remainingCount: Int get() = (itemKeys.size - verifiedIndices.size).coerceAtLeast(0)
+    val nextQuotesIfSkipped: Int get() = 4 + remainingCount
+}
 
 data class AlarmReadinessStatus(
     val canScheduleExactAlarms: Boolean = false,
@@ -201,6 +217,9 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     private val _challenge = MutableStateFlow<ActiveChallengeState?>(null)
     val challenge: StateFlow<ActiveChallengeState?> = _challenge.asStateFlow()
+
+    private val _pausePhotoChallenge = MutableStateFlow<PausePhotoChallengeState?>(null)
+    val pausePhotoChallenge: StateFlow<PausePhotoChallengeState?> = _pausePhotoChallenge.asStateFlow()
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
@@ -322,6 +341,11 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         } else {
             "Scheduled ${type.displayName} test alarm in ${delayMs / 1000L}s"
         }
+    }
+
+    fun triggerDebugWakeUpCheckNow() {
+        repository.triggerDebugWakeUpCheckNow()
+        _bannerMessage.value = "Triggering 15-min Still-Awake Check test now..."
     }
 
     fun createDebugLockedAlarm() {
@@ -752,7 +776,41 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun pausePhotoVerifierStatus(): VerifierStatus = repository.alarmPhotoVerifier.status()
+
+    fun pausePhotoVerifierDetail(): String = repository.alarmPhotoVerifier.statusDetail()
+
+    suspend fun verifyPausePhoto(bitmap: Bitmap, itemKey: String): PhotoVerificationResult =
+        repository.alarmPhotoVerifier.verify(bitmap, itemKey, ThresholdProfile.BALANCED)
+
+    fun unloadPausePhotoVerifier() {
+        repository.alarmPhotoVerifier.unload()
+    }
+
+    fun resumePausedYoutubeAndReels() {
+        repository.mutateState { it.copy(pausedUntilEpochSec = null) }
+        _bannerMessage.value = "YouTube & Instagram Reels protection resumed."
+    }
+
+    fun reEnableYoutubeGuard() {
+        repository.mutateState { it.copy(youtubeGuardEnabled = true) }
+        _bannerMessage.value = "YouTube AI Guard enabled."
+    }
+
     fun startChallenge(actionKind: String, targetValue: String, label: String) {
+        if (actionKind == "pause") {
+            val mins = targetValue.toIntOrNull() ?: 15
+            challengeArtworkJob?.cancel()
+            _challenge.value = null
+            _challengeArtwork.value = null
+            _pausePhotoChallenge.value = PausePhotoChallengeState(
+                minutes = mins,
+                actionLabel = label.ifBlank { "Pause YouTube & Reels ($mins min)" },
+                itemKeys = PhotoChallengeCatalog.pickRandomPauseItems(3)
+            )
+            return
+        }
+        _pausePhotoChallenge.value = null
         val rustActionKind = when (actionKind) {
             "remove_instagram_keyword" -> "remove_keyword"
             "remove_instagram_profile" -> "remove_domain"
@@ -770,6 +828,87 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             )
         }.onFailure {
             _bannerMessage.value = "Failed to start challenge: ${it.message}"
+        }
+    }
+
+    fun selectPausePhotoSlot(slotIndex: Int) {
+        val cur = _pausePhotoChallenge.value ?: return
+        if (slotIndex in cur.itemKeys.indices && slotIndex !in cur.verifiedIndices) {
+            _pausePhotoChallenge.value = cur.copy(currentIndex = slotIndex)
+        }
+    }
+
+    fun replacePausePhotoSlot(slotIndex: Int, newItemKey: String) {
+        val cur = _pausePhotoChallenge.value ?: return
+        val updated = PhotoChallengeCatalog.swapOrReplaceSlot(
+            currentSlots = cur.itemKeys,
+            verifiedIndices = cur.verifiedIndices,
+            slotIndex = slotIndex,
+            newItemKey = newItemKey,
+            allowedPool = PhotoChallengeCatalog.PAUSE_POOL_KEYS
+        )
+        _pausePhotoChallenge.value = cur.copy(itemKeys = updated)
+    }
+
+    fun markPausePhotoVerified(slotIndex: Int) {
+        val cur = _pausePhotoChallenge.value ?: return
+        if (slotIndex !in cur.itemKeys.indices) return
+        val nextVerified = cur.verifiedIndices + slotIndex
+        val nextUnverified = cur.itemKeys.indices.firstOrNull { it !in nextVerified }
+        if (nextUnverified == null) {
+            transitionPausePhotosToQuotes(cur, skippedRemaining = 0)
+        } else {
+            _pausePhotoChallenge.value = cur.copy(
+                verifiedIndices = nextVerified,
+                currentIndex = nextUnverified
+            )
+        }
+    }
+
+    fun skipPausePhotosToQuotes() {
+        val cur = _pausePhotoChallenge.value ?: return
+        transitionPausePhotosToQuotes(cur, skippedRemaining = cur.remainingCount)
+    }
+
+    fun cancelPausePhotoChallenge() {
+        _pausePhotoChallenge.value = null
+        unloadPausePhotoVerifier()
+    }
+
+    private fun transitionPausePhotosToQuotes(
+        photoState: PausePhotoChallengeState,
+        skippedRemaining: Int
+    ) {
+        _pausePhotoChallenge.value = null
+        unloadPausePhotoVerifier()
+        val totalQuotes = 4 + skippedRemaining.coerceAtLeast(0)
+        val transitionNotice = if (skippedRemaining == 0) {
+            "All 3 photos verified — complete 4 quotes to pause YouTube & Instagram Reels for ${photoState.minutes} minutes."
+        } else {
+            "Photos skipped (+$skippedRemaining quote${if (skippedRemaining == 1) "" else "s"} added) — complete $totalQuotes quotes total."
+        }
+        runCatching {
+            challengeStartExactQuoteSessionJson(
+                actionKind = "pause",
+                targetValue = photoState.minutes.toString(),
+                quoteCount = totalQuotes.toUInt(),
+                nowSecs = nowEpochSec().toULong()
+            )
+        }.onSuccess { rawJson ->
+            val parsed = parseSessionView(
+                rawJson = rawJson,
+                actionKind = "pause",
+                targetValue = photoState.minutes.toString(),
+                label = photoState.actionLabel
+            ).copy(notice = transitionNotice)
+            _challenge.value = parsed
+            loadChallengeArtworkAsync(
+                sessionId = parsed.sessionId,
+                quoteIndex = parsed.currentQuoteIndex,
+                categorySlug = parsed.quoteCategorySlug
+            )
+        }.onFailure {
+            _bannerMessage.value = "Failed to start pause quote challenge: ${it.message}"
         }
     }
 
@@ -1010,6 +1149,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             segments = segments,
             micSkipApplied = obj.optBoolean("mic_skip_penalty_applied", false),
             lastWordDiffJson = lastWordDiffJson,
+            notice = obj.optString("notice").takeIf { it.isNotBlank() },
             expiresAtEpochSec = obj.optLong("expires_at", nowEpochSec() + inactivityTimeoutSecs)
         )
     }

@@ -45,6 +45,7 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                     ACTION_DEEP_SLEEP_RECHECK -> handleAlarmTrigger(appCtx, intent, isRecheck = true)
                     ACTION_PRE_ALARM_REMINDER -> handlePreAlarmReminder(appCtx, intent)
                     ACTION_MORNING_LOCK_EXPIRED -> handleMorningLockExpired(appCtx)
+                    ACTION_WAKEUP_CHECK_FIRE -> handleWakeUpCheckFire(appCtx, intent)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Error handling $action", t)
@@ -215,12 +216,23 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun handleWakeUpCheckFire(context: Context, intent: Intent) {
+        val store = DirectBootAlarmStore(context)
+        val pending = store.load().pendingWakeUpCheck
+        val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: pending?.alarmId ?: "wakeup_check"
+        val alarmLabel = intent.getStringExtra(EXTRA_ALARM_LABEL) ?: pending?.alarmLabel ?: "Guardian Alarm"
+        Log.i(TAG, "15-min Still-Awake check firing for alarm=$alarmId")
+        AlarmNotificationHelper.cancelAlarmStatusNotifications(context)
+        AlarmRingingService.startWakeUpCheck(context, alarmId, alarmLabel)
+    }
+
     companion object {
         private const val TAG = "AlarmTriggerReceiver"
         const val ACTION_ALARM_FIRE = "com.androidguardian.alarm.ACTION_ALARM_FIRE"
         const val ACTION_DEEP_SLEEP_RECHECK = "com.androidguardian.alarm.ACTION_DEEP_SLEEP_RECHECK"
         const val ACTION_PRE_ALARM_REMINDER = "com.androidguardian.alarm.ACTION_PRE_ALARM_REMINDER"
         const val ACTION_MORNING_LOCK_EXPIRED = "com.androidguardian.alarm.ACTION_MORNING_LOCK_EXPIRED"
+        const val ACTION_WAKEUP_CHECK_FIRE = "com.androidguardian.alarm.ACTION_WAKEUP_CHECK_FIRE"
 
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_SCHEDULED_TRIGGER_MS = "extra_scheduled_trigger_ms"

@@ -4,7 +4,7 @@ import com.androidguardian.alarm.model.AlarmConstants
 import kotlin.math.min
 
 /**
- * Tracks the 5-minute resetting inactivity timer inside active alarm challenges.
+ * Tracks the 2-minute resetting inactivity timer inside active alarm challenges.
  * Uses both wall/effective epoch timestamps and monotonic same-boot elapsedRealtime
  * so neither rolling the clock backward nor process restarts can cheat the timeout.
  */

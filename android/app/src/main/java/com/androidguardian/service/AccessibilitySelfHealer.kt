@@ -184,15 +184,12 @@ object AccessibilitySelfHealer {
 
     fun attemptSelfHeal(
         context: Context,
-        state: GuardianState,
-        nowEpochSec: Long,
+        @Suppress("UNUSED_PARAMETER") state: GuardianState,
+        @Suppress("UNUSED_PARAMETER") nowEpochSec: Long,
         forceWhenDisconnected: Boolean = false
     ): SelfHealResult {
         if (!hasWriteSecureSettingsPermission(context)) {
             return SelfHealResult.NoPermission
-        }
-        if (state.isPaused(nowEpochSec)) {
-            return SelfHealResult.SkippedPaused
         }
         val alreadyListed = GuardianRepository.isAccessibilityServiceEnabled(context)
         val masterEnabled = runCatching {

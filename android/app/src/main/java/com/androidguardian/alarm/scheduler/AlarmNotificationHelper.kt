@@ -109,15 +109,20 @@ object AlarmNotificationHelper {
         alarmInstanceId: String,
         alarmLabel: String,
         alarmType: AlarmType,
-        sleepNote: String? = null
+        sleepNote: String? = null,
+        isWakeUpCheck: Boolean = false
     ): Notification {
         ensureChannels(context)
         val fullScreenPi = buildRingingFullScreenIntent(context, alarmId, alarmInstanceId)
         val badge = if (alarmType == AlarmType.IMPORTANT) "Important (Golden)" else "Default"
-        val body = buildString {
-            append("$badge alarm active")
-            if (!sleepNote.isNullOrBlank()) {
-                append(" • $sleepNote")
+        val body = if (isWakeUpCheck) {
+            "15-Min Still-Awake Check — slide within 3 min to confirm you are awake"
+        } else {
+            buildString {
+                append("$badge alarm active")
+                if (!sleepNote.isNullOrBlank()) {
+                    append(" • $sleepNote")
+                }
             }
         }
         return NotificationCompat.Builder(context, CHANNEL_RINGING)

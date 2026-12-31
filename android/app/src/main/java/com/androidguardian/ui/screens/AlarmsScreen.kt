@@ -101,6 +101,7 @@ fun AlarmsScreen(
     onSetDebugFakeSleepMode: (DebugFakeSleepMode) -> Unit = {},
     onTriggerDebugAlarmNow: (AlarmType) -> Unit = {},
     onTriggerDebugAlarmIn10s: (AlarmType) -> Unit = {},
+    onTriggerDebugWakeUpCheckNow: () -> Unit = {},
     onCreateDebugLockedAlarm: () -> Unit = {},
     onResetDebugAlarmState: () -> Unit = {}
 ) {
@@ -166,8 +167,43 @@ fun AlarmsScreen(
             MorningFocusLockCard(remainingMs = morningFocusRemainingMs)
         }
 
-        // Active Alarm / Deep Sleep / Snooze status card
+        // Pending 15-min Still-Awake Check banner & Active Alarm / Deep Sleep / Snooze status card
         val activeRt = snapshot.activeRuntime?.takeIf { it.isActive() }
+        val pendingWakeUp = snapshot.pendingWakeUpCheck
+        if (pendingWakeUp != null && activeRt == null) {
+            val remCheckSecs = ((pendingWakeUp.fireAtEpochMs - nowEpochMs) / 1000L).coerceAtLeast(0L)
+            Card(
+                colors = guardianCardColors(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f)),
+                border = BorderStroke(1.dp, semantics.accent),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "15-Min Still-Awake Check Armed",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = semantics.accent
+                        )
+                        Text(
+                            text = formatMmSs(remCheckSecs),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = semantics.accent
+                        )
+                    }
+                    Text(
+                        text = "Fires at ${AlarmNotificationHelper.formatHm(pendingWakeUp.fireAtEpochMs)}. Slide within 3 min to confirm you're awake or a normal alarm activates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         if (activeRt != null) {
             val isGolden = activeRt.alarmType == AlarmType.IMPORTANT
             Card(
@@ -316,6 +352,21 @@ fun AlarmsScreen(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
                                     }
+                                    if (alarm.wakeUpCheckEnabled) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = semantics.accent.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, semantics.accent.copy(alpha = 0.65f))
+                                        ) {
+                                            Text(
+                                                text = "+15m Check",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = semantics.accent,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
                                     text = alarm.label.ifBlank { "Guardian Alarm" },
@@ -409,12 +460,13 @@ fun AlarmsScreen(
                         }
 
                         val photoSummary = if (alarm.randomizePhotoItems) {
-                            "Random ${alarm.randomPhotoCount} item(s)"
+                            "2 Random (swappable, or skip → 2 quotes)"
                         } else {
                             alarm.requiredPhotoItemKeys.joinToString(", ") { PhotoChallengeCatalog.labelFor(it) }
                         }
+                        val wakeCheckNote = if (alarm.wakeUpCheckEnabled) " + 15m Still-Awake Check" else ""
                         Text(
-                            text = "Challenges: Simon ${alarm.simonSaysConfig.gridSize}×${alarm.simonSaysConfig.gridSize} (${alarm.simonSaysConfig.sequenceLength} tiles × ${alarm.simonSaysConfig.rounds}r) • Photo: $photoSummary",
+                            text = "Challenges: ${alarm.simonSaysConfig.gridSize}×${alarm.simonSaysConfig.gridSize} Grid → 4-Sound Order → $photoSummary$wakeCheckNote",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -591,6 +643,9 @@ fun AlarmsScreen(
                         OutlinedButton(onClick = { onTriggerDebugAlarmIn10s(AlarmType.DEFAULT) }) {
                             Text("Ring in 10s")
                         }
+                        OutlinedButton(onClick = onTriggerDebugWakeUpCheckNow) {
+                            Text("Test Still-Awake Check Now")
+                        }
                         OutlinedButton(onClick = onCreateDebugLockedAlarm) {
                             Text("Add +15m Locked Alarm")
                         }
@@ -717,13 +772,17 @@ private fun AlarmEditorDialog(
     var simonRounds by remember(initialAlarm) {
         mutableIntStateOf(initialAlarm?.simonSaysConfig?.rounds ?: SimonSaysConfig.defaultFor(alarmType).rounds)
     }
-    var randomizePhotos by remember(initialAlarm) { mutableStateOf(initialAlarm?.randomizePhotoItems ?: false) }
-    var randomCount by remember(initialAlarm) { mutableIntStateOf(initialAlarm?.randomPhotoCount ?: 1) }
+    var randomizePhotos by remember(initialAlarm) { mutableStateOf(initialAlarm?.randomizePhotoItems ?: true) }
+    var randomCount by remember(initialAlarm) { mutableIntStateOf(initialAlarm?.randomPhotoCount ?: 2) }
     val selectedPhotos = remember(initialAlarm) {
         mutableStateListOf<String>().apply {
-            addAll(initialAlarm?.requiredPhotoItemKeys ?: GuardianAlarm.defaultPhotoItemsFor(alarmType))
+            val initKeys = (initialAlarm?.requiredPhotoItemKeys ?: GuardianAlarm.defaultPhotoItemsFor(alarmType))
+                .filter { it in PhotoChallengeCatalog.ALARM_POOL_KEYS }
+                .ifEmpty { GuardianAlarm.defaultPhotoItemsFor(alarmType) }
+            addAll(initKeys)
         }
     }
+    var wakeUpCheckEnabled by remember(initialAlarm) { mutableStateOf(initialAlarm?.wakeUpCheckEnabled ?: false) }
     var watchSleepCheck by remember(initialAlarm) { mutableStateOf(initialAlarm?.watchSleepCheckEnabled ?: true) }
     var escalateVol by remember(initialAlarm) { mutableStateOf(initialAlarm?.audioProfile?.escalateVolume ?: true) }
     var vibrate by remember(initialAlarm) { mutableStateOf(initialAlarm?.audioProfile?.vibrate ?: true) }
@@ -779,12 +838,35 @@ private fun AlarmEditorDialog(
                                     simonRounds = preset.rounds
                                     selectedPhotos.clear()
                                     selectedPhotos.addAll(GuardianAlarm.defaultPhotoItemsFor(t))
-                                    randomCount = if (t == AlarmType.IMPORTANT) 2 else 1
+                                    randomCount = 2
                                 }
                             },
                             label = { Text(t.displayName) }
                         )
                     }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "15-Min Still-Awake Check",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Switch(
+                            checked = wakeUpCheckEnabled,
+                            onCheckedChange = { wakeUpCheckEnabled = it }
+                        )
+                    }
+                    Text(
+                        text = "Plays a moderate gentle song 15 min after completion. Slide within 3 min to confirm you are awake, or a normal alarm rings.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 Text("Repeat Days (empty = one-shot)", style = MaterialTheme.typography.labelMedium)
@@ -822,34 +904,34 @@ private fun AlarmEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Randomize Photo Items", style = MaterialTheme.typography.bodyMedium)
+                    Text("2 Random Morning Photos (Swappable)", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = randomizePhotos, onCheckedChange = { randomizePhotos = it })
                 }
 
                 if (randomizePhotos) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1, 2, 3).forEach { c ->
-                            FilterChip(selected = randomCount == c, onClick = { randomCount = c }, label = { Text("$c item(s)") })
-                        }
-                    }
+                    Text(
+                        text = "Selects 2 distinct items at random from: ${PhotoChallengeCatalog.ALARM_POOL_KEYS.joinToString(", ") { PhotoChallengeCatalog.labelFor(it) }}. You can still swap items manually during verification or skip for 2 quotes.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 } else {
-                    Text("Required Photo Items (select 1–3)", style = MaterialTheme.typography.labelMedium)
+                    Text("Fixed Photo Items (pick 2 from morning pool)", style = MaterialTheme.typography.labelMedium)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        PhotoChallengeCatalog.ALL_ITEMS.forEach { item ->
-                            val picked = item.key in selectedPhotos
+                        PhotoChallengeCatalog.ALARM_POOL_KEYS.forEach { poolKey ->
+                            val picked = poolKey in selectedPhotos
                             FilterChip(
                                 selected = picked,
                                 onClick = {
                                     if (picked) {
-                                        if (selectedPhotos.size > 1) selectedPhotos.remove(item.key)
-                                    } else if (selectedPhotos.size < 3) {
-                                        selectedPhotos.add(item.key)
+                                        if (selectedPhotos.size > 1) selectedPhotos.remove(poolKey)
+                                    } else if (selectedPhotos.size < 2) {
+                                        selectedPhotos.add(poolKey)
                                     }
                                 },
-                                label = { Text(item.displayName, style = MaterialTheme.typography.labelSmall) }
+                                label = { Text(PhotoChallengeCatalog.labelFor(poolKey), style = MaterialTheme.typography.labelSmall) }
                             )
                         }
                     }
@@ -904,7 +986,8 @@ private fun AlarmEditorDialog(
                             GuardianAlarm.defaultPhotoItemsFor(alarmType)
                         },
                         randomizePhotoItems = randomizePhotos,
-                        randomPhotoCount = randomCount.coerceIn(1, 3),
+                        randomPhotoCount = randomCount.coerceIn(2, PhotoChallengeCatalog.ALARM_POOL_KEYS.size),
+                        wakeUpCheckEnabled = wakeUpCheckEnabled,
                         watchSleepCheckEnabled = watchSleepCheck,
                         maxDeepSleepWaitMs = GuardianAlarm.defaultMaxDeepSleepWaitMs(alarmType),
                         createdAtEpochMs = initialAlarm?.createdAtEpochMs ?: 0L

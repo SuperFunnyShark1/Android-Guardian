@@ -284,7 +284,7 @@ class MobileClipPhotoVerifierInstrumentedTest {
             val allText = collectAllTextAndDesc(root!!)
             assertTrue(
                 "Photo challenge header missing in UI tree: $allText",
-                allText.any { it.contains("Challenge 2 / 2") }
+                allText.any { it.contains("Photo Verification") }
             )
             assertFalse(
                 "AlarmRingingActivity must NOT show MODEL_MISSING backup UI: $allText",

@@ -82,16 +82,9 @@ object DeviceOwnerPolicy {
         hiddenDefaultUrlPaths: List<String> = emptyList(),
         morningFocusLockActive: Boolean = false
     ): ExpectedEnforcementPlan {
-        if (state.isPaused(nowEpochSec)) {
-            return ExpectedEnforcementPlan(
-                uninstallBlocked = true,
-                userRestrictionsToAdd = emptySet(),
-                userRestrictionsToClear = ALL_MANAGED_RESTRICTIONS,
-                privateDnsHost = null,
-                suspendBlockedPackages = false,
-                chromeUrlBlocklist = emptyList()
-            )
-        }
+        val isPaused = state.isPaused(nowEpochSec)
+        val effectiveYoutubeGuard = state.youtubeGuardEnabled && !isPaused
+        val effectiveMorningFocus = morningFocusLockActive && !isPaused
 
         val toAdd = LinkedHashSet(CORE_USER_RESTRICTIONS)
         val toClear = LinkedHashSet<String>()
@@ -113,8 +106,8 @@ object DeviceOwnerPolicy {
             toClear.add(UserManager.DISALLOW_FACTORY_RESET)
         }
 
-        val effectiveProxies = if (state.youtubeGuardEnabled) youtubeProxyDomains else emptyList()
-        val extraMorningDomains = if (morningFocusLockActive) {
+        val effectiveProxies = if (effectiveYoutubeGuard) youtubeProxyDomains else emptyList()
+        val extraMorningDomains = if (effectiveMorningFocus) {
             MorningFocusLockManager.MORNING_LOCK_CHROME_DOMAINS
         } else {
             emptyList()
@@ -288,12 +281,16 @@ class DeviceOwnerManager(private val context: Context) {
                 }.onFailure { Log.w(TAG, "addUserRestriction($restriction) failed", it) }
             }
 
-            val basePackages = if (state.youtubeGuardEnabled) {
+            val isPaused = state.isPaused(nowEpochSec)
+            val effectiveYoutubeGuard = state.youtubeGuardEnabled && !isPaused
+            val effectiveMorningFocus = morningFocusLockActive && !isPaused
+
+            val basePackages = if (effectiveYoutubeGuard) {
                 state.blockedPackages + extraBlockedPackages
             } else {
                 state.blockedPackages
             }
-            val effectivePackages = if (morningFocusLockActive) {
+            val effectivePackages = if (effectiveMorningFocus) {
                 basePackages + extraMorningLockPackages
             } else {
                 basePackages
@@ -304,11 +301,17 @@ class DeviceOwnerManager(private val context: Context) {
                 .distinct()
                 .toTypedArray()
 
-            // If YouTube guard was turned off, ensure extra bypass packages are unsuspended.
-            if (!state.youtubeGuardEnabled && extraBlockedPackages.isNotEmpty()) {
+            // If YouTube guard is paused or turned off, unsuspend extra bypass packages unless permanently blocked.
+            if (!effectiveYoutubeGuard && extraBlockedPackages.isNotEmpty()) {
+                val blockedLower = state.blockedPackages.map { it.trim().lowercase() }.toSet()
                 val toUnsuspend = extraBlockedPackages
                     .map { it.trim() }
-                    .filter { it.isNotEmpty() && it !in state.blockedPackages && it != context.packageName }
+                    .filter {
+                        it.isNotEmpty() &&
+                            it.lowercase() !in blockedLower &&
+                            (!effectiveMorningFocus || it !in extraMorningLockPackages) &&
+                            it != context.packageName
+                    }
                     .distinct()
                     .toTypedArray()
                 if (toUnsuspend.isNotEmpty()) {
@@ -316,11 +319,22 @@ class DeviceOwnerManager(private val context: Context) {
                 }
             }
 
-            // Unsuspend packages managed exclusively by Morning Focus Lock once the 30-min window ends.
-            if (!morningFocusLockActive && unsuspendMorningLockPackages.isNotEmpty()) {
+            // Unsuspend packages managed exclusively by Morning Focus Lock when paused or expired.
+            if (!effectiveMorningFocus && unsuspendMorningLockPackages.isNotEmpty()) {
+                val blockedLower = state.blockedPackages.map { it.trim().lowercase() }.toSet()
+                val bypassLower = if (effectiveYoutubeGuard) {
+                    extraBlockedPackages.map { it.trim().lowercase() }.toSet()
+                } else {
+                    emptySet()
+                }
                 val toUnsuspendMorning = unsuspendMorningLockPackages
                     .map { it.trim() }
-                    .filter { it.isNotEmpty() && it != context.packageName }
+                    .filter {
+                        it.isNotEmpty() &&
+                            it.lowercase() !in blockedLower &&
+                            it.lowercase() !in bypassLower &&
+                            it != context.packageName
+                    }
                     .distinct()
                     .toTypedArray()
                 if (toUnsuspendMorning.isNotEmpty()) {

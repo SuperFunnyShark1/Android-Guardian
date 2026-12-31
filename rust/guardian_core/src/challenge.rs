@@ -49,6 +49,7 @@ pub enum ChallengeActionKind {
     Uninstall,
     QuitTray,
     DisableYoutubeGuard,
+    AlarmPhotoSkip,
 }
 
 /// Privileged action that requires passing a `Challenge` first.
@@ -62,6 +63,7 @@ pub enum ProtectedAction {
     Uninstall,
     QuitTray,
     DisableYoutubeGuard,
+    AlarmPhotoSkip,
 }
 
 impl ProtectedAction {
@@ -74,6 +76,7 @@ impl ProtectedAction {
             ProtectedAction::Uninstall => ChallengeActionKind::Uninstall,
             ProtectedAction::QuitTray => ChallengeActionKind::QuitTray,
             ProtectedAction::DisableYoutubeGuard => ChallengeActionKind::DisableYoutubeGuard,
+            ProtectedAction::AlarmPhotoSkip => ChallengeActionKind::AlarmPhotoSkip,
         }
     }
 
@@ -88,6 +91,7 @@ impl ProtectedAction {
             ProtectedAction::Uninstall => "authorize uninstall".to_string(),
             ProtectedAction::QuitTray => "quit the tray browser watcher".to_string(),
             ProtectedAction::DisableYoutubeGuard => "disable YouTube AI Guard".to_string(),
+            ProtectedAction::AlarmPhotoSkip => "skip alarm photo verification".to_string(),
         }
     }
 }
