@@ -111,7 +111,10 @@ data class GoldenVectorSampleResult(
     val passed: Boolean,
     val score: Float,
     val verifiedMatch: Boolean,
-    val error: String? = null
+    val error: String? = null,
+    val balancedMatchesExpected: Boolean = true,
+    val highRecallMatchesExpected: Boolean = true,
+    val inferenceMs: Long = 0L
 )
 
 data class GoldenParityReport(
@@ -135,6 +138,7 @@ interface PhotoChallengeVerifier {
 
     suspend fun runGoldenVectorCheck(
         goldenJson: String,
+        minCosineOverride: Float? = null,
         imageLoader: suspend (String) -> Bitmap?
     ): GoldenParityReport
 

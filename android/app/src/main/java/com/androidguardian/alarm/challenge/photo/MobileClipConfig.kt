@@ -7,30 +7,63 @@ import kotlin.math.ln
 import kotlin.math.sqrt
 
 enum class MobileClipResizeMode {
+    TTA_3CROP_LB_CENTER_ZOOM,
+    TTA_2CROP_LB_CENTER,
     CENTER_CROP,
     LETTERBOX,
     STRETCH;
 
     companion object {
         fun fromRaw(raw: String?): MobileClipResizeMode = when (raw?.trim()?.lowercase()) {
-            "letterbox", "pad" -> LETTERBOX
-            "stretch", "resize" -> STRETCH
+            "tta_3crop_lb_center_zoom" -> TTA_3CROP_LB_CENTER_ZOOM
+            "tta_2crop_lb_center" -> TTA_2CROP_LB_CENTER
+            "letterbox_256", "letterbox", "pad" -> LETTERBOX
+            "squash_256", "squash", "stretch", "resize" -> STRETCH
             else -> CENTER_CROP
         }
     }
 }
 
+enum class MobileClipEmbeddingMode {
+    TEXT_ONLY,
+    HYBRID_PROTOTYPE;
+
+    companion object {
+        fun fromRaw(raw: String?): MobileClipEmbeddingMode = when (raw?.trim()?.lowercase()) {
+            "hybrid_prototype", "hybrid" -> HYBRID_PROTOTYPE
+            else -> TEXT_ONLY
+        }
+    }
+}
+
 enum class MobileClipScoringMode {
+    MARGIN_PLUS_1_0_COS,
+    MARGIN_PLUS_0_5_COS,
     MARGIN,
+    MARGIN_DISTRACTOR,
     COSINE,
     SOFTMAX,
-    LINEAR_PROBE;
+    SOFTMAX_TARGET_DIST,
+    SOFTMAX_ALL12_DIST,
+    LINEAR_PROBE,
+    GATED_COS_AND_MARGIN,
+    GATED_MARGIN_PLUS_0_5_COS,
+    GATED_MARGIN_PLUS_1_0_COS;
 
     companion object {
         fun fromRaw(raw: String?): MobileClipScoringMode = when (raw?.trim()?.lowercase()) {
-            "cosine", "similarity" -> COSINE
+            "margin_plus_1.0cos", "margin_plus_1_0_cos" -> MARGIN_PLUS_1_0_COS
+            "margin_plus_0.5cos", "margin_plus_0_5_cos" -> MARGIN_PLUS_0_5_COS
+            "margin", "margin_all_others" -> MARGIN
+            "margin_distractor" -> MARGIN_DISTRACTOR
+            "cosine", "raw_cosine", "similarity" -> COSINE
+            "softmax_target_dist" -> SOFTMAX_TARGET_DIST
+            "softmax_all12_dist" -> SOFTMAX_ALL12_DIST
             "softmax" -> SOFTMAX
             "linear_probe", "probe", "logistic" -> LINEAR_PROBE
+            "gated_cos_and_margin" -> GATED_COS_AND_MARGIN
+            "gated_margin_plus_0.5cos" -> GATED_MARGIN_PLUS_0_5_COS
+            "gated_margin_plus_1.0cos" -> GATED_MARGIN_PLUS_1_0_COS
             else -> MARGIN
         }
     }
@@ -38,27 +71,36 @@ enum class MobileClipScoringMode {
 
 data class MobileClipModelInfo(
     val modelFilename: String = DEFAULT_MODEL_FILENAME,
+    val inputName: String = "image",
+    val outputName: String = "image_features",
     val inputWidth: Int = 256,
     val inputHeight: Int = 256,
     val mean: FloatArray = floatArrayOf(0.0f, 0.0f, 0.0f),
     val std: FloatArray = floatArrayOf(1.0f, 1.0f, 1.0f),
     val outputDim: Int = 512,
     val l2Normalize: Boolean = true,
-    val logitScale: Float = 100.0f
+    val logitScale: Float = 55.869911f
 ) {
     companion object {
-        const val DEFAULT_MODEL_FILENAME = "mobileclip2_s2_visual.onnx"
+        const val DEFAULT_MODEL_FILENAME = "mobileclip2_s2_visual_int8_dynamic.onnx"
     }
 }
 
 data class MobileClipPreprocessingConfig(
     val resizeMode: MobileClipResizeMode = MobileClipResizeMode.CENTER_CROP,
-    val padValue: Int = 0,
-    val applyClahe: Boolean = false
+    val padValue: Int? = null,
+    val applyClahe: Boolean = false,
+    val applyExifTranspose: Boolean = true,
+    val classicalCvFilter: String = "raw",
+    val targetSize: Int = 256,
+    val numViews: Int = 1,
+    val ttaAggregation: String = "mean_then_l2_normalize"
 )
 
 data class MobileClipScoringConfig(
     val mode: MobileClipScoringMode = MobileClipScoringMode.MARGIN,
+    val embeddingMode: MobileClipEmbeddingMode = MobileClipEmbeddingMode.TEXT_ONLY,
+    val hybridAlpha: Float = 0.5f,
     val balancedThreshold: Float = 0.05f,
     val highRecallThreshold: Float = 0.02f,
     val minPositiveCosine: Float = 0.18f
@@ -69,20 +111,57 @@ data class NamedPrototype(
     val vector: FloatArray
 )
 
+data class ThresholdPair(
+    val balanced: Float,
+    val highRecall: Float,
+    val rawCosineGate: Float = 0.0f
+)
+
 data class ClassPrototypeConfig(
     val key: String,
     val label: String,
-    val positivePrototypes: List<FloatArray>,
+    val textEmbedding: FloatArray? = null,
+    val hybridPrototypeEmbedding: FloatArray? = null,
+    val imagePrototypeEmbedding: FloatArray? = null,
+    val legacyPositivePrototypes: List<FloatArray> = emptyList(),
     val distractors: List<NamedPrototype> = emptyList(),
+    val textThresholds: ThresholdPair? = null,
+    val hybridThresholds: ThresholdPair? = null,
     val balancedThresholdOverride: Float? = null,
     val highRecallThresholdOverride: Float? = null,
     val minPositiveCosineOverride: Float? = null,
     val linearProbeWeights: FloatArray? = null,
-    val linearProbeBias: Float = 0.0f
-)
+    val linearProbeBias: Float = 0.0f,
+    val linearProbeRecommended: Boolean = false
+) {
+    val positivePrototypes: List<FloatArray>
+        get() = activePrototypes(MobileClipEmbeddingMode.TEXT_ONLY)
+
+    fun activePrototypes(mode: MobileClipEmbeddingMode): List<FloatArray> = when (mode) {
+        MobileClipEmbeddingMode.TEXT_ONLY ->
+            textEmbedding?.let { listOf(it) }
+                ?: legacyPositivePrototypes.ifEmpty {
+                    listOfNotNull(hybridPrototypeEmbedding, imagePrototypeEmbedding)
+                }
+
+        MobileClipEmbeddingMode.HYBRID_PROTOTYPE ->
+            hybridPrototypeEmbedding?.let { listOf(it) }
+                ?: textEmbedding?.let { listOf(it) }
+                ?: legacyPositivePrototypes.ifEmpty { listOfNotNull(imagePrototypeEmbedding) }
+    }
+
+    fun primaryPrototype(mode: MobileClipEmbeddingMode): FloatArray? =
+        activePrototypes(mode).firstOrNull()
+
+    fun thresholdsFor(mode: MobileClipEmbeddingMode): ThresholdPair? = when (mode) {
+        MobileClipEmbeddingMode.TEXT_ONLY -> textThresholds
+        MobileClipEmbeddingMode.HYBRID_PROTOTYPE -> hybridThresholds ?: textThresholds
+    }
+}
 
 data class MobileClipConfig(
     val schemaVersion: Int = 1,
+    val schemaVersionRaw: String = "1",
     val modelInfo: MobileClipModelInfo,
     val preprocessing: MobileClipPreprocessingConfig,
     val scoring: MobileClipScoringConfig,
@@ -92,7 +171,8 @@ data class MobileClipConfig(
     companion object {
         fun parseJson(raw: String): MobileClipConfig {
             val root = JSONObject(raw)
-            val schemaVersion = root.optInt("schema_version", 1)
+            val schemaVersionRaw = root.opt("schema_version")?.toString()?.trim()?.ifBlank { "1" } ?: "1"
+            val schemaVersion = schemaVersionRaw.substringBefore('.').toIntOrNull() ?: 1
 
             val miObj = root.optJSONObject("model_info") ?: JSONObject()
             val inputShape = miObj.optJSONArray("input_shape")
@@ -106,82 +186,216 @@ data class MobileClipConfig(
                 require(std[i] > 0f) { "model_info.std[$i] must be > 0" }
             }
 
+            val modelFilename = miObj.optString("recommended_onnx_file", "").trim()
+                .ifBlank { miObj.optString("model_filename", "").trim() }
+                .ifBlank { MobileClipModelInfo.DEFAULT_MODEL_FILENAME }
+
+            val outputDim = when {
+                miObj.has("embed_dim") -> miObj.optInt("embed_dim", 512)
+                miObj.has("output_dim") -> miObj.optInt("output_dim", 512)
+                else -> 512
+            }.coerceAtLeast(1)
+
             val modelInfo = MobileClipModelInfo(
-                modelFilename = miObj.optString("model_filename", MobileClipModelInfo.DEFAULT_MODEL_FILENAME)
-                    .ifBlank { MobileClipModelInfo.DEFAULT_MODEL_FILENAME },
+                modelFilename = modelFilename,
+                inputName = miObj.optString("input_name", "image").ifBlank { "image" },
+                outputName = miObj.optString("output_name", "image_features").ifBlank { "image_features" },
                 inputWidth = inputW,
                 inputHeight = inputH,
                 mean = mean,
                 std = std,
-                outputDim = miObj.optInt("output_dim", 512).coerceAtLeast(1),
+                outputDim = outputDim,
                 l2Normalize = miObj.optBoolean("l2_normalize", true),
-                logitScale = miObj.optDouble("logit_scale", 100.0).toFloat()
+                logitScale = miObj.optDouble("logit_scale", 55.869911).toFloat()
             )
 
             val prepObj = root.optJSONObject("preprocessing") ?: JSONObject()
+            val ttaObj = root.optJSONObject("tta")
+            val rawFraming = ttaObj?.optString("mode", "")?.takeIf { it.isNotBlank() }
+                ?: prepObj.optString("framing_mode", "").takeIf { it.isNotBlank() }
+                ?: prepObj.optString("resize_mode", "center_crop")
+            val resizeMode = MobileClipResizeMode.fromRaw(rawFraming)
+            val padValue = if (prepObj.has("pad_value") && !prepObj.isNull("pad_value")) {
+                prepObj.optInt("pad_value").coerceIn(0, 255)
+            } else {
+                null
+            }
+            val classicalFilter = prepObj.optString("classical_cv_filter", "raw").ifBlank { "raw" }
+            val defaultViews = when (resizeMode) {
+                MobileClipResizeMode.TTA_3CROP_LB_CENTER_ZOOM -> 3
+                MobileClipResizeMode.TTA_2CROP_LB_CENTER -> 2
+                else -> 1
+            }
             val preprocessing = MobileClipPreprocessingConfig(
-                resizeMode = MobileClipResizeMode.fromRaw(prepObj.optString("resize_mode", "center_crop")),
-                padValue = prepObj.optInt("pad_value", 0).coerceIn(0, 255),
-                applyClahe = prepObj.optBoolean("apply_clahe", false)
+                resizeMode = resizeMode,
+                padValue = padValue,
+                applyClahe = prepObj.optBoolean("apply_clahe", false) ||
+                    classicalFilter.startsWith("clahe", ignoreCase = true),
+                applyExifTranspose = prepObj.optBoolean("apply_exif_transpose", true),
+                classicalCvFilter = classicalFilter,
+                targetSize = prepObj.optInt("target_size", inputW).coerceAtLeast(1),
+                numViews = ttaObj?.optInt("num_views", defaultViews)?.coerceAtLeast(1) ?: defaultViews,
+                ttaAggregation = ttaObj?.optString("aggregation", "mean_then_l2_normalize")
+                    ?.ifBlank { "mean_then_l2_normalize" }
+                    ?: "mean_then_l2_normalize"
             )
 
             val scoreObj = root.optJSONObject("scoring") ?: JSONObject()
+            val scoringRuleRaw = scoreObj.optString("scoring_rule", "").trim()
+            val hasScoringRule = scoringRuleRaw.isNotEmpty()
+            val rawMode = scoringRuleRaw.ifEmpty { scoreObj.optString("mode", "margin") }
+            val defaultMinPos = if (hasScoringRule) 0.0 else 0.18
             val scoring = MobileClipScoringConfig(
-                mode = MobileClipScoringMode.fromRaw(scoreObj.optString("mode", "margin")),
+                mode = MobileClipScoringMode.fromRaw(rawMode),
+                embeddingMode = MobileClipEmbeddingMode.fromRaw(
+                    scoreObj.optString("default_embedding_mode", "text_only")
+                ),
+                hybridAlpha = scoreObj.optDouble("hybrid_alpha", 0.5).toFloat(),
                 balancedThreshold = scoreObj.optDouble("balanced_threshold", 0.05).toFloat(),
                 highRecallThreshold = scoreObj.optDouble("high_recall_threshold", 0.02).toFloat(),
-                minPositiveCosine = scoreObj.optDouble("min_positive_cosine", 0.18).toFloat()
+                minPositiveCosine = scoreObj.optDouble("min_positive_cosine", defaultMinPos).toFloat()
             )
 
-            val sharedDistractors = parseNamedPrototypes(root.opt("shared_distractors"), modelInfo.outputDim)
+            val sharedDistractors = parseNamedPrototypes(
+                raw = root.opt("shared_distractors"),
+                expectedDim = modelInfo.outputDim,
+                defaultPrefix = "shared_distractor"
+            )
 
-            val classesObj = root.optJSONObject("classes") ?: JSONObject()
-            val classes = LinkedHashMap<String, ClassPrototypeConfig>(classesObj.length())
-            classesObj.keys().forEach { key ->
-                val itemObj = classesObj.optJSONObject(key) ?: return@forEach
-                val positives = ArrayList<FloatArray>()
-                itemObj.optJSONArray("positive_prototypes")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        arr.optJSONArray(i)?.let { vArr ->
-                            positives.add(parseEmbeddingArray(vArr, modelInfo.outputDim))
-                        }
+            val classes = LinkedHashMap<String, ClassPrototypeConfig>()
+            when (val rawClasses = root.opt("classes")) {
+                is JSONArray -> {
+                    for (i in 0 until rawClasses.length()) {
+                        val itemObj = rawClasses.optJSONObject(i) ?: continue
+                        val parsed = parseClassObject(
+                            fallbackKey = itemObj.optString("key", "class_$i"),
+                            itemObj = itemObj,
+                            expectedDim = modelInfo.outputDim
+                        )
+                        classes[parsed.key] = parsed
                     }
                 }
-                for (field in listOf("blended_prototype", "prototype", "text_embedding", "image_prototype")) {
-                    itemObj.optJSONArray(field)?.let { vArr ->
-                        positives.add(parseEmbeddingArray(vArr, modelInfo.outputDim))
+                is JSONObject -> {
+                    rawClasses.keys().forEach { key ->
+                        val itemObj = rawClasses.optJSONObject(key) ?: return@forEach
+                        val parsed = parseClassObject(
+                            fallbackKey = key,
+                            itemObj = itemObj,
+                            expectedDim = modelInfo.outputDim
+                        )
+                        classes[parsed.key] = parsed
                     }
                 }
-
-                val itemDistractors = parseNamedPrototypes(
-                    itemObj.opt("distractors") ?: itemObj.opt("item_distractors"),
-                    modelInfo.outputDim
-                )
-                val probeArr = itemObj.optJSONArray("linear_probe_weights")
-                val probeWeights = probeArr?.let { parseEmbeddingArray(it, modelInfo.outputDim) }
-
-                val normKey = key.trim().lowercase()
-                classes[normKey] = ClassPrototypeConfig(
-                    key = normKey,
-                    label = itemObj.optString("label", PhotoChallengeCatalog.labelFor(normKey)),
-                    positivePrototypes = positives,
-                    distractors = itemDistractors,
-                    balancedThresholdOverride = itemObj.optNullableFloat("balanced_threshold"),
-                    highRecallThresholdOverride = itemObj.optNullableFloat("high_recall_threshold"),
-                    minPositiveCosineOverride = itemObj.optNullableFloat("min_positive_cosine"),
-                    linearProbeWeights = probeWeights,
-                    linearProbeBias = itemObj.optDouble("linear_probe_bias", 0.0).toFloat()
-                )
             }
 
             return MobileClipConfig(
                 schemaVersion = schemaVersion,
+                schemaVersionRaw = schemaVersionRaw,
                 modelInfo = modelInfo,
                 preprocessing = preprocessing,
                 scoring = scoring,
                 sharedDistractors = sharedDistractors,
                 classes = classes
             )
+        }
+
+        private fun parseClassObject(
+            fallbackKey: String,
+            itemObj: JSONObject,
+            expectedDim: Int
+        ): ClassPrototypeConfig {
+            val normKey = itemObj.optString("key", fallbackKey).trim().lowercase()
+            val label = itemObj.optString("display_name", "").trim()
+                .ifBlank { itemObj.optString("label", "").trim() }
+                .ifBlank { PhotoChallengeCatalog.labelFor(normKey) }
+
+            val textEmbedding = itemObj.optJSONArray("text_embedding")?.let {
+                parseEmbeddingArray(it, expectedDim)
+            }
+            val hybridEmbedding = itemObj.optJSONArray("hybrid_prototype_embedding")?.let {
+                parseEmbeddingArray(it, expectedDim)
+            }
+            val imageEmbedding = (
+                itemObj.optJSONArray("image_prototype_embedding")
+                    ?: itemObj.optJSONArray("image_prototype")
+                )?.let { parseEmbeddingArray(it, expectedDim) }
+
+            val legacyPositives = ArrayList<FloatArray>()
+            itemObj.optJSONArray("positive_prototypes")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONArray(i)?.let { vArr ->
+                        legacyPositives.add(parseEmbeddingArray(vArr, expectedDim))
+                    }
+                }
+            }
+            for (field in listOf("blended_prototype", "prototype")) {
+                itemObj.optJSONArray(field)?.let { vArr ->
+                    legacyPositives.add(parseEmbeddingArray(vArr, expectedDim))
+                }
+            }
+
+            val itemDistractors = parseItemDistractors(itemObj, expectedDim)
+
+            val thresholdsObj = itemObj.optJSONObject("thresholds")
+            val textThresholds = thresholdsObj?.optJSONObject("text_only")?.let { parseThresholdPair(it) }
+            val hybridThresholds = thresholdsObj?.optJSONObject("hybrid_prototype")?.let { parseThresholdPair(it) }
+
+            val lpObj = itemObj.optJSONObject("linear_probe")
+            val probeWeights = (lpObj?.optJSONArray("weights") ?: itemObj.optJSONArray("linear_probe_weights"))
+                ?.let { parseEmbeddingArray(it, expectedDim) }
+            val probeBias = if (lpObj != null) {
+                lpObj.optDouble("bias", 0.0).toFloat()
+            } else {
+                itemObj.optDouble("linear_probe_bias", 0.0).toFloat()
+            }
+            val probeRecommended = lpObj?.optBoolean("recommended", false) ?: false
+
+            return ClassPrototypeConfig(
+                key = normKey,
+                label = label,
+                textEmbedding = textEmbedding,
+                hybridPrototypeEmbedding = hybridEmbedding,
+                imagePrototypeEmbedding = imageEmbedding,
+                legacyPositivePrototypes = legacyPositives,
+                distractors = itemDistractors,
+                textThresholds = textThresholds,
+                hybridThresholds = hybridThresholds,
+                balancedThresholdOverride = itemObj.optNullableFloat("balanced_threshold"),
+                highRecallThresholdOverride = itemObj.optNullableFloat("high_recall_threshold"),
+                minPositiveCosineOverride = itemObj.optNullableFloat("min_positive_cosine"),
+                linearProbeWeights = probeWeights,
+                linearProbeBias = probeBias,
+                linearProbeRecommended = probeRecommended
+            )
+        }
+
+        private fun parseItemDistractors(itemObj: JSONObject, expectedDim: Int): List<NamedPrototype> {
+            val embArr = itemObj.optJSONArray("item_distractor_embeddings")
+            if (embArr != null) {
+                val promptArr = itemObj.optJSONArray("item_distractor_prompts")
+                val out = ArrayList<NamedPrototype>(embArr.length())
+                for (i in 0 until embArr.length()) {
+                    val vec = embArr.optJSONArray(i) ?: continue
+                    val name = promptArr?.optString(i, "item_distractor_$i")
+                        ?.ifBlank { "item_distractor_$i" }
+                        ?: "item_distractor_$i"
+                    out.add(NamedPrototype(name, parseEmbeddingArray(vec, expectedDim)))
+                }
+                return out
+            }
+            return parseNamedPrototypes(
+                raw = itemObj.opt("distractors") ?: itemObj.opt("item_distractors"),
+                expectedDim = expectedDim,
+                defaultPrefix = "distractor"
+            )
+        }
+
+        private fun parseThresholdPair(obj: JSONObject): ThresholdPair? {
+            if (!obj.has("balanced") && !obj.has("high_recall")) return null
+            val bal = obj.optDouble("balanced", 0.0).toFloat()
+            val hr = obj.optDouble("high_recall", bal.toDouble()).toFloat()
+            val gate = obj.optDouble("raw_cosine_gate", 0.0).toFloat()
+            return ThresholdPair(balanced = bal, highRecall = hr, rawCosineGate = gate)
         }
 
         private fun JSONObject.optNullableFloat(name: String): Float? =
@@ -203,30 +417,45 @@ data class MobileClipConfig(
             return FloatArray(expectedDim) { idx -> arr.getDouble(idx).toFloat() }
         }
 
-        private fun parseNamedPrototypes(raw: Any?, expectedDim: Int): List<NamedPrototype> {
+        private fun parseNamedPrototypes(
+            raw: Any?,
+            expectedDim: Int,
+            defaultPrefix: String = "distractor"
+        ): List<NamedPrototype> {
             val out = ArrayList<NamedPrototype>()
             when (raw) {
                 is JSONArray -> {
                     for (i in 0 until raw.length()) {
-                        val el = raw.opt(i)
-                        when (el) {
+                        when (val el = raw.opt(i)) {
                             is JSONObject -> {
-                                val name = el.optString("name", "distractor_$i")
+                                val name = el.optString("name", "${defaultPrefix}_$i")
                                 val vecArr = el.optJSONArray("embedding") ?: el.optJSONArray("prototype")
                                 if (vecArr != null) {
                                     out.add(NamedPrototype(name, parseEmbeddingArray(vecArr, expectedDim)))
                                 }
                             }
                             is JSONArray -> {
-                                out.add(NamedPrototype("distractor_$i", parseEmbeddingArray(el, expectedDim)))
+                                out.add(NamedPrototype("${defaultPrefix}_$i", parseEmbeddingArray(el, expectedDim)))
                             }
                         }
                     }
                 }
                 is JSONObject -> {
-                    raw.keys().forEach { name ->
-                        raw.optJSONArray(name)?.let { vecArr ->
-                            out.add(NamedPrototype(name, parseEmbeddingArray(vecArr, expectedDim)))
+                    val embArr = raw.optJSONArray("embeddings")
+                    if (embArr != null) {
+                        val promptArr = raw.optJSONArray("prompts")
+                        for (i in 0 until embArr.length()) {
+                            val vec = embArr.optJSONArray(i) ?: continue
+                            val name = promptArr?.optString(i, "${defaultPrefix}_$i")
+                                ?.ifBlank { "${defaultPrefix}_$i" }
+                                ?: "${defaultPrefix}_$i"
+                            out.add(NamedPrototype(name, parseEmbeddingArray(vec, expectedDim)))
+                        }
+                    } else {
+                        raw.keys().forEach { name ->
+                            raw.optJSONArray(name)?.let { vecArr ->
+                                out.add(NamedPrototype(name, parseEmbeddingArray(vecArr, expectedDim)))
+                            }
                         }
                     }
                 }
@@ -297,7 +526,8 @@ object MobileClipScoring {
         embedding: FloatArray,
         itemKey: String,
         config: MobileClipConfig,
-        profile: ThresholdProfile
+        profile: ThresholdProfile,
+        embeddingMode: MobileClipEmbeddingMode = config.scoring.embeddingMode
     ): PhotoVerificationResult {
         val normKey = itemKey.trim().lowercase()
         val classCfg = config.classes[normKey]
@@ -311,7 +541,8 @@ object MobileClipScoring {
                 reason = "Missing class config for '$normKey'",
                 status = VerifierStatus.CONFIG_INVALID
             )
-        if (classCfg.positivePrototypes.isEmpty()) {
+        val posPrototypes = classCfg.activePrototypes(embeddingMode)
+        if (posPrototypes.isEmpty()) {
             return PhotoVerificationResult(
                 passed = false,
                 itemKey = normKey,
@@ -324,56 +555,77 @@ object MobileClipScoring {
             )
         }
 
-        val emb = if (config.modelInfo.l2Normalize) l2Normalize(embedding) else embedding
-        val positiveCosine = classCfg.positivePrototypes.maxOf { proto ->
-            if (config.modelInfo.l2Normalize) cosineSimilarity(emb, proto) else dotProduct(emb, proto)
+        val l2 = config.modelInfo.l2Normalize
+        val emb = if (l2) l2Normalize(embedding) else embedding
+        fun sim(proto: FloatArray): Float = if (l2) cosineSimilarity(emb, proto) else dotProduct(emb, proto)
+
+        val positiveCosine = posPrototypes.maxOf(::sim)
+        val sharedCosines = config.sharedDistractors.map { sim(it.vector) }
+        val itemCosines = classCfg.distractors.map { sim(it.vector) }
+        val otherClassCosines = config.classes.entries.mapNotNull { (otherKey, otherCfg) ->
+            if (otherKey == normKey) null else otherCfg.primaryPrototype(embeddingMode)?.let(::sim)
         }
 
-        val distractorVecs = ArrayList<FloatArray>()
-        config.sharedDistractors.forEach { distractorVecs.add(it.vector) }
-        classCfg.distractors.forEach { distractorVecs.add(it.vector) }
-        config.classes.forEach { (otherKey, otherCfg) ->
-            if (otherKey != normKey) {
-                otherCfg.positivePrototypes.firstOrNull()?.let { distractorVecs.add(it) }
-            }
-        }
+        val sharedMax = sharedCosines.maxOrNull() ?: Float.NEGATIVE_INFINITY
+        val itemMax = itemCosines.maxOrNull() ?: Float.NEGATIVE_INFINITY
+        val otherClassMax = otherClassCosines.maxOrNull() ?: Float.NEGATIVE_INFINITY
+        val rawBestOther = maxOf(otherClassMax, sharedMax, itemMax)
+        val bestOther = if (rawBestOther.isFinite()) rawBestOther else 0f
+        val distractorOnlyMax = maxOf(sharedMax, itemMax).let { if (it.isFinite()) it else 0f }
+        val margin = positiveCosine - bestOther
 
-        val distractorCosines = distractorVecs.map { dv ->
-            if (config.modelInfo.l2Normalize) cosineSimilarity(emb, dv) else dotProduct(emb, dv)
-        }
-        val maxDistractorCosine = distractorCosines.maxOrNull() ?: 0f
-
+        val modeThresholds = classCfg.thresholdsFor(embeddingMode)
         val threshold = when (profile) {
             ThresholdProfile.BALANCED ->
-                classCfg.balancedThresholdOverride ?: config.scoring.balancedThreshold
+                classCfg.balancedThresholdOverride
+                    ?: modeThresholds?.balanced
+                    ?: config.scoring.balancedThreshold
             ThresholdProfile.HIGH_RECALL ->
-                classCfg.highRecallThresholdOverride ?: config.scoring.highRecallThreshold
+                classCfg.highRecallThresholdOverride
+                    ?: modeThresholds?.highRecall
+                    ?: config.scoring.highRecallThreshold
         }
-        val minPos = classCfg.minPositiveCosineOverride ?: config.scoring.minPositiveCosine
+        val minPos = classCfg.minPositiveCosineOverride
+            ?: modeThresholds?.rawCosineGate
+            ?: config.scoring.minPositiveCosine
 
         val score = when (config.scoring.mode) {
+            MobileClipScoringMode.MARGIN_PLUS_1_0_COS -> margin + 1.0f * positiveCosine
+            MobileClipScoringMode.MARGIN_PLUS_0_5_COS -> margin + 0.5f * positiveCosine
+            MobileClipScoringMode.MARGIN -> margin
+            MobileClipScoringMode.MARGIN_DISTRACTOR -> positiveCosine - distractorOnlyMax
             MobileClipScoringMode.COSINE -> positiveCosine
-            MobileClipScoringMode.MARGIN -> positiveCosine - maxDistractorCosine
-            MobileClipScoringMode.SOFTMAX -> {
-                val scale = config.modelInfo.logitScale.coerceAtLeast(1f)
-                val posLogit = positiveCosine * scale
-                val allLogits = ArrayList<Float>(1 + distractorCosines.size)
-                allLogits.add(posLogit)
-                distractorCosines.forEach { allLogits.add(it * scale) }
-                val maxLogit = allLogits.max()
-                var sumExp = 0.0
-                for (l in allLogits) {
-                    sumExp += exp((l - maxLogit).toDouble())
-                }
-                (exp((posLogit - maxLogit).toDouble()) / sumExp).toFloat()
-            }
+            MobileClipScoringMode.GATED_COS_AND_MARGIN ->
+                if (positiveCosine >= minPos) margin else -2.0f + positiveCosine
+            MobileClipScoringMode.GATED_MARGIN_PLUS_0_5_COS ->
+                if (positiveCosine >= minPos) margin + 0.5f * positiveCosine else -2.0f + positiveCosine
+            MobileClipScoringMode.GATED_MARGIN_PLUS_1_0_COS ->
+                if (positiveCosine >= minPos) margin + 1.0f * positiveCosine else -2.0f + positiveCosine
+            MobileClipScoringMode.SOFTMAX ->
+                computeSoftmaxProbability(
+                    targetCos = positiveCosine,
+                    competitorCosines = sharedCosines + itemCosines + otherClassCosines,
+                    logitScale = config.modelInfo.logitScale
+                )
+            MobileClipScoringMode.SOFTMAX_TARGET_DIST ->
+                computeSoftmaxProbability(
+                    targetCos = positiveCosine,
+                    competitorCosines = sharedCosines + itemCosines,
+                    logitScale = config.modelInfo.logitScale
+                )
+            MobileClipScoringMode.SOFTMAX_ALL12_DIST ->
+                computeSoftmaxProbability(
+                    targetCos = positiveCosine,
+                    competitorCosines = otherClassCosines + sharedCosines,
+                    logitScale = config.modelInfo.logitScale
+                )
             MobileClipScoringMode.LINEAR_PROBE -> {
                 val weights = classCfg.linearProbeWeights
                 if (weights != null) {
                     val logit = dotProduct(emb, weights) + classCfg.linearProbeBias
                     (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
                 } else {
-                    positiveCosine - maxDistractorCosine
+                    margin
                 }
             }
         }
@@ -381,12 +633,12 @@ object MobileClipScoring {
         val passed = score.isFinite() &&
             positiveCosine.isFinite() &&
             score >= threshold &&
-            positiveCosine >= minPos
+            (minPos <= 0f || positiveCosine >= minPos)
 
         val reason = if (passed) {
             "Verified ${classCfg.label} (score=${"%.3f".format(score)}, cos=${"%.3f".format(positiveCosine)})"
         } else {
-            "Not verified (${classCfg.label}: score=${"%.3f".format(score)} < ${"%.3f".format(threshold)}, cos=${"%.3f".format(positiveCosine)}, dist=${"%.3f".format(maxDistractorCosine)})"
+            "Not verified (${classCfg.label}: score=${"%.3f".format(score)} < ${"%.3f".format(threshold)}, cos=${"%.3f".format(positiveCosine)}, dist=${"%.3f".format(bestOther)})"
         }
 
         return PhotoVerificationResult(
@@ -395,10 +647,29 @@ object MobileClipScoring {
             score = score,
             threshold = threshold,
             positiveCosine = positiveCosine,
-            maxDistractorCosine = maxDistractorCosine,
+            maxDistractorCosine = bestOther,
             reason = reason,
             status = VerifierStatus.READY
         )
+    }
+
+    private fun computeSoftmaxProbability(
+        targetCos: Float,
+        competitorCosines: List<Float>,
+        logitScale: Float
+    ): Float {
+        val scale = logitScale.coerceAtLeast(1f)
+        val posLogit = targetCos * scale
+        var maxLogit = posLogit
+        for (c in competitorCosines) {
+            val l = c * scale
+            if (l > maxLogit) maxLogit = l
+        }
+        var sumExp = exp((posLogit - maxLogit).toDouble())
+        for (c in competitorCosines) {
+            sumExp += exp(((c * scale) - maxLogit).toDouble())
+        }
+        return (exp((posLogit - maxLogit).toDouble()) / sumExp).toFloat()
     }
 
     fun sigmoidLogit(prob: Float): Float {

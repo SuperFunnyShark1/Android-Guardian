@@ -25,6 +25,11 @@ android/app/src/main/jniLibs/
 *.db
 android/app/src/main/assets/audio/
 android/app/src/main/assets/models/
+android/app/src/main/assets/mobileclip2/*.onnx
+android/app/src/main/assets/mobileclip2/golden_test_vectors.json
+android/app/src/main/assets/mobileclip2/golden/
+android/app/src/androidTest/assets/mobileclip2/
+android/app/src/debug/assets/mobileclip2/
 
 # Keys & signing secrets
 *.key

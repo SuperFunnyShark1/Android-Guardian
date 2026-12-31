@@ -285,6 +285,9 @@ class AlarmRingingService : Service() {
             bootCount = bootCount
         )
         store.mutate { cur -> cur.copy(activeRuntime = snoozedRt) }
+        if (isUserUnlocked()) {
+            GuardianRepository.getInstance(applicationContext).alarmPhotoVerifier.unload()
+        }
         mirrorIfUnlocked()
 
         stopAudioAndWakeLock()
@@ -370,6 +373,7 @@ class AlarmRingingService : Service() {
 
         if (isUserUnlocked()) {
             val repo = GuardianRepository.getInstance(applicationContext)
+            repo.alarmPhotoVerifier.unload()
             repo.refreshAlarmStateFromDisk()
             repo.syncDeviceOwnerEnforcementAsync()
         }
@@ -386,6 +390,7 @@ class AlarmRingingService : Service() {
         AlarmNotificationHelper.cancelAlarmStatusNotifications(this)
         if (isUserUnlocked()) {
             val repo = GuardianRepository.getInstance(applicationContext)
+            repo.alarmPhotoVerifier.unload()
             repo.refreshAlarmStateFromDisk()
         }
         sendBroadcast(Intent(BROADCAST_ALARM_DISMISSED).setPackage(packageName))

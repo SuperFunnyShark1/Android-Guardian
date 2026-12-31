@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -15,6 +16,7 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.Surface
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -81,6 +83,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -121,8 +125,10 @@ import com.androidguardian.ui.theme.ChSurfaceDeep
 import com.androidguardian.ui.theme.ChText
 import com.androidguardian.ui.theme.GuardianIcons
 import com.androidguardian.ui.theme.GuardianThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -264,8 +270,18 @@ class AlarmRingingActivity : ComponentActivity() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && isUserUnlocked()) {
+            runCatching { GuardianRepository.getInstance(applicationContext).trimMemory() }
+        }
+    }
+
     override fun onDestroy() {
         runCatching { unregisterReceiver(alarmReceiver) }
+        if (isUserUnlocked()) {
+            runCatching { GuardianRepository.getInstance(applicationContext).alarmPhotoVerifier.unload() }
+        }
         if (lockTaskActive && isUserUnlocked()) {
             runCatching { GuardianRepository.getInstance(applicationContext).exitAlarmLockTask(this) }
             lockTaskActive = false
@@ -284,6 +300,9 @@ class AlarmRingingActivity : ComponentActivity() {
     }
 
     private fun exitLockTaskAndFinish() {
+        if (isUserUnlocked()) {
+            runCatching { GuardianRepository.getInstance(applicationContext).alarmPhotoVerifier.unload() }
+        }
         if (lockTaskActive && isUserUnlocked()) {
             runCatching { GuardianRepository.getInstance(applicationContext).exitAlarmLockTask(this) }
             lockTaskActive = false
@@ -1045,6 +1064,7 @@ private fun PhotoVerificationChallengeView(
                     }
                     val capture = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
                         .setFlashMode(if (flashOn && !useFrontCamera) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
                         .build()
                     runCatching {
@@ -1069,6 +1089,7 @@ private fun PhotoVerificationChallengeView(
                     .fillMaxWidth(0.78f)
                     .aspectRatio(1f)
                     .border(2.dp, primaryAccent.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
+                    .semantics { contentDescription = "Square photo framing guide" }
             )
 
             Row(
@@ -1110,6 +1131,7 @@ private fun PhotoVerificationChallengeView(
             }
 
             Button(
+                enabled = imageCapture != null,
                 onClick = {
                     onInteraction()
                     val cap = imageCapture ?: return@Button
@@ -1123,16 +1145,26 @@ private fun PhotoVerificationChallengeView(
                         ContextCompat.getMainExecutor(context),
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                val decoded = ExifBitmapHelper.decodeAndRotateFile(photoFile)
-                                if (decoded != null) {
-                                    capturedBitmap = decoded
-                                    feedback = null
-                                } else {
-                                    feedback = "Failed to decode captured photo."
+                                scope.launch {
+                                    val decoded = withContext(Dispatchers.IO) {
+                                        try {
+                                            ExifBitmapHelper.decodeAndRotateFile(photoFile)
+                                        } finally {
+                                            runCatching { photoFile.delete() }
+                                        }
+                                    }
+                                    if (decoded != null) {
+                                        runCatching { capturedBitmap?.recycle() }
+                                        capturedBitmap = decoded
+                                        feedback = null
+                                    } else {
+                                        feedback = "Failed to decode captured photo."
+                                    }
                                 }
                             }
 
                             override fun onError(exception: ImageCaptureException) {
+                                runCatching { photoFile.delete() }
                                 feedback = "Capture failed: ${exception.message}"
                             }
                         }

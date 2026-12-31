@@ -1,6 +1,6 @@
 param(
     [string]$PackageName = "com.androidguardian",
-    [string]$AvdName = "Galaxy_S25_FE_API36",
+    [string]$AvdName = "Galaxy_S25_FE_PlayStore",
     [int]$BootTimeoutSecs = 180
 )
 
@@ -73,6 +73,8 @@ Write-Host "=== meminfo PSS ==="
 
 Write-Host "=== batterystats wake locks ==="
 & $Adb shell dumpsys batterystats $PackageName 2>&1 | Select-String "Wake lock" | Select-Object -First 10 | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
+Write-Host "=== active power wake locks ==="
+& $Adb shell dumpsys power 2>&1 | Select-String "Wake Locks:" | Select-Object -First 5 | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
 
 # 6. APK bloat audit (confirm zero Opus-MT / Steam / Moonshine assets)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -89,16 +91,46 @@ try {
     $zip.Dispose()
 }
 
-# 7. Check 16 KB ELF alignment in packaged jniLibs if llvm-readelf exists
+# 7. Check 16 KB ELF alignment in packaged APK native libs if llvm-readelf exists
 $readelf = Get-ChildItem -Path $SdkRoot -Recurse -Filter "llvm-readelf.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($readelf) {
-    $jniLibs = Join-Path $RepoRoot "android\app\src\main\jniLibs"
-    foreach ($abi in @("arm64-v8a", "x86_64")) {
-        $so = Join-Path $jniLibs "$abi\libguardian_bridge.so"
-        if (Test-Path $so) {
-            Write-Host "=== ELF LOAD alignment ($abi) ==="
-            & $readelf.FullName -lW $so | Select-String "LOAD" | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
+    $tmpSoDir = Join-Path $env:TEMP ("ag_so_check_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmpSoDir | Out-Null
+    $apkZip = [System.IO.Compression.ZipFile]::OpenRead($ApkPath)
+    $arm64AlignFail = $false
+    try {
+        $targetLibs = @("libguardian_bridge.so", "libonnxruntime.so", "libonnxruntime4j_jni.so")
+        foreach ($abi in @("arm64-v8a", "x86_64")) {
+            foreach ($libName in $targetLibs) {
+                $entryPath = "lib/$abi/$libName"
+                $entry = $apkZip.GetEntry($entryPath)
+                if ($null -eq $entry) {
+                    Write-Warning "Missing $entryPath in APK"
+                    if ($abi -eq "arm64-v8a") { $arm64AlignFail = $true }
+                    continue
+                }
+                $destSo = Join-Path $tmpSoDir "$abi-$libName"
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destSo, $true)
+                $loads = & $readelf.FullName -lW $destSo | Select-String "LOAD"
+                $aligns = @($loads | ForEach-Object { ($_.Line.Trim() -split "\s+")[-1] } | Select-Object -Unique)
+                Write-Host "=== ELF LOAD alignment ($abi/$libName): $($aligns -join ', ') ==="
+                if ($abi -eq "arm64-v8a") {
+                    foreach ($a in $aligns) {
+                        if ($a -notmatch "^0x(4000|10000|20000)$") {
+                            Write-Warning "16 KB alignment failure on ${entryPath}: Align=$a"
+                            $arm64AlignFail = $true
+                        }
+                    }
+                }
+            }
         }
+    } finally {
+        $apkZip.Dispose()
+        Remove-Item -Recurse -Force $tmpSoDir -ErrorAction SilentlyContinue
+    }
+    if ($arm64AlignFail) {
+        Write-Error "One or more arm64-v8a native libraries failed 16 KB ELF alignment."
+        exit 1
     }
 }
 Write-Host "Simulation audit complete."

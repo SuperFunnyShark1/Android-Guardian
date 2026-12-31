@@ -105,13 +105,17 @@ class GuardianAlarmInstrumentedTest {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
         try {
-            val onnxVerifier = OnnxMobileClipPhotoVerifier(ctx)
-            assertEquals(VerifierStatus.MODEL_MISSING, onnxVerifier.status())
-            assertEquals(12, onnxVerifier.availableItems().size)
-            val res = onnxVerifier.verify(bitmap, "toothbrush")
+            val bundledVerifier = OnnxMobileClipPhotoVerifier(ctx)
+            assertEquals(VerifierStatus.READY, bundledVerifier.status())
+            assertEquals(12, bundledVerifier.availableItems().size)
+
+            val missingVerifier = OnnxMobileClipPhotoVerifier(ctx, assetDir = "mobileclip2_missing_test")
+            assertEquals(VerifierStatus.MODEL_MISSING, missingVerifier.status())
+            assertEquals(12, missingVerifier.availableItems().size)
+            val res = missingVerifier.verify(bitmap, "toothbrush")
             assertFalse(res.passed)
             assertEquals(VerifierStatus.MODEL_MISSING, res.status)
-            onnxVerifier.unload()
+            missingVerifier.unload()
 
             val fallback = UnconfiguredMobileClipVerifier()
             assertEquals(VerifierStatus.MODEL_MISSING, fallback.status())

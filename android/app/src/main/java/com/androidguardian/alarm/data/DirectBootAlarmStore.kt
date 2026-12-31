@@ -19,12 +19,11 @@ import javax.crypto.spec.SecretKeySpec
  */
 class DirectBootAlarmStore(context: Context) {
     private val deContext: Context = context.createDeviceProtectedStorageContext()
-    private val lock = Any()
     private val keyFile = File(deContext.filesDir, "guardian_alarm_de.key")
     private val stateFile = File(deContext.filesDir, "guardian_alarm_de_state.json")
     private var cachedKeyBytes: ByteArray? = null
 
-    fun load(): AlarmStoreSnapshot = synchronized(lock) {
+    fun load(): AlarmStoreSnapshot = synchronized(FILE_LOCK) {
         if (!stateFile.exists()) {
             return@synchronized AlarmStoreSnapshot()
         }
@@ -41,19 +40,19 @@ class DirectBootAlarmStore(context: Context) {
         }.getOrElse { AlarmStoreSnapshot() }
     }
 
-    fun save(snapshot: AlarmStoreSnapshot) = synchronized(lock) {
+    fun save(snapshot: AlarmStoreSnapshot) = synchronized(FILE_LOCK) {
         saveLocked(snapshot)
     }
 
     fun mutate(transform: (AlarmStoreSnapshot) -> AlarmStoreSnapshot): AlarmStoreSnapshot =
-        synchronized(lock) {
+        synchronized(FILE_LOCK) {
             val current = load()
             val updated = transform(current)
             saveLocked(updated)
             updated
         }
 
-    fun lastLoadWasTamperedOrCorrupt(): Boolean = synchronized(lock) {
+    fun lastLoadWasTamperedOrCorrupt(): Boolean = synchronized(FILE_LOCK) {
         if (!stateFile.exists()) return@synchronized false
         runCatching {
             val envelope = JSONObject(stateFile.readText())
@@ -94,15 +93,22 @@ class DirectBootAlarmStore(context: Context) {
 
     private fun atomicWriteText(target: File, text: String) {
         target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
+        val tmp = File(
+            target.parentFile,
+            "${target.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp"
+        )
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+            }
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
         }
     }
 
     companion object {
+        private val FILE_LOCK = Any()
         fun readBootCount(context: Context): Long =
             runCatching {
                 Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0).toLong()

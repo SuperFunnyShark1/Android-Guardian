@@ -33,6 +33,7 @@ class UnconfiguredMobileClipVerifier(
 
     override suspend fun runGoldenVectorCheck(
         goldenJson: String,
+        minCosineOverride: Float?,
         imageLoader: suspend (String) -> Bitmap?
     ): GoldenParityReport = GoldenParityReport(
         totalSamples = 0,

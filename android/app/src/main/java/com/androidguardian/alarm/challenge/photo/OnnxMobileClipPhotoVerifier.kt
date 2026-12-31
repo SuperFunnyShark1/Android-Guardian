@@ -5,11 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Rect
-import android.graphics.RectF
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,27 +19,31 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.nio.FloatBuffer
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.min
 
 /**
  * Plug-in MobileCLIP2-S2 ONNX Runtime Mobile verifier.
  *
  * Looks in `assets/mobileclip2/` for:
  * - `challenge_config.json`
- * - `mobileclip2_s2_visual.onnx` (or `model_info.model_filename` from `challenge_config.json`)
+ * - `mobileclip2_s2_visual_int8_dynamic.onnx` (or `model_info.recommended_onnx_file`)
  *
- * Mirrors `OnnxCatGuardClassifier` memory hygiene:
- * - Lazy load on `Dispatchers.Default`
+ * Memory & runtime hygiene:
+ * - Lazy session creation on `Dispatchers.Default`
  * - CPU arena allocator disabled, 2 intra-op / 1 inter-op threads, spinning off
- * - Copies ONNX model to `cacheDir/mobileclip2/` once for mmap
- * - 60-second idle auto-unload + immediate `unload()` on alarm dismiss or `onTrimMemory`
- * - Returns `MODEL_MISSING` cleanly with zero crashes until files are dropped in
+ * - Stream-copies `.onnx` (64 KB buffer; never reads model into JVM `ByteArray`) to
+ *   Device-Protected `filesDir/mobileclip2/` guarded by filename, byte size, APK update timestamp,
+ *   and SHA-256 sidecar, then passes file path directly to `OrtEnvironment.createSession(path, opts)`
+ * - 60-second idle auto-unload + immediate `unload()` on alarm dismissal or `onTrimMemory`
+ * - Returns `MODEL_MISSING` cleanly with zero crashes if files are absent
  */
 class OnnxMobileClipPhotoVerifier(
     private val context: Context,
     private val assetDir: String = DEFAULT_ASSET_DIR,
-    private val configAssetName: String = DEFAULT_CONFIG_ASSET
+    private val configAssetName: String = DEFAULT_CONFIG_ASSET,
+    private val intraOpThreads: Int = 2,
+    private val embeddingModeOverride: MobileClipEmbeddingMode? = null
 ) : PhotoChallengeVerifier {
     private val mutex = Mutex()
     private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -118,7 +118,8 @@ class OnnxMobileClipPhotoVerifier(
                     )
 
                 val embedding = runVisualEmbeddingLocked(ortSession, bitmap, cfg)
-                MobileClipScoring.scoreEmbedding(embedding, itemKey, cfg, thresholdProfile)
+                val embMode = embeddingModeOverride ?: cfg.scoring.embeddingMode
+                MobileClipScoring.scoreEmbedding(embedding, itemKey, cfg, thresholdProfile, embMode)
             } catch (t: Throwable) {
                 Log.w(TAG, "MobileCLIP2 verification failed", t)
                 PhotoVerificationResult(
@@ -143,8 +144,11 @@ class OnnxMobileClipPhotoVerifier(
 
     override suspend fun runGoldenVectorCheck(
         goldenJson: String,
+        minCosineOverride: Float?,
         imageLoader: suspend (String) -> Bitmap?
     ): GoldenParityReport = withContext(Dispatchers.Default) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
         mutex.withLock {
             try {
                 val curStatus = inspectAssetsStatus()
@@ -156,17 +160,45 @@ class OnnxMobileClipPhotoVerifier(
                     ?: return@withLock GoldenParityReport(0, 0, 0f, 0f, false, emptyList())
 
                 val root = JSONObject(goldenJson)
-                val minCosine = root.optDouble("min_cosine_similarity", 0.999).toFloat()
-                val samplesArr = root.optJSONArray("samples") ?: return@withLock GoldenParityReport(
-                    0, 0, 0f, 0f, false, emptyList()
-                )
-                val results = ArrayList<GoldenVectorSampleResult>(samplesArr.length())
-                for (i in 0 until samplesArr.length()) {
-                    val item = samplesArr.getJSONObject(i)
-                    val sampleId = item.optString("id", "sample_$i")
-                    val imageRef = item.optString("image_asset", item.optString("image_path", ""))
-                    val itemKey = item.optString("item_key", "")
-                    val expArr = item.optJSONArray("expected_embedding")
+                val defaultMinCos = if (cfg.modelInfo.modelFilename.contains("int8", ignoreCase = true)) {
+                    0.998
+                } else {
+                    0.999
+                }
+                val minCosine = minCosineOverride
+                    ?: root.optDouble("min_cosine_similarity", defaultMinCos).toFloat()
+                val embMode = embeddingModeOverride ?: cfg.scoring.embeddingMode
+
+                val vectorsArr = root.optJSONArray("vectors")
+                val samplesArr = root.optJSONArray("samples")
+                val itemsArr = vectorsArr ?: samplesArr
+                    ?: return@withLock GoldenParityReport(0, 0, 0f, 0f, false, emptyList())
+                val isVectorsSchema = vectorsArr != null
+
+                val results = ArrayList<GoldenVectorSampleResult>(itemsArr.length())
+                for (i in 0 until itemsArr.length()) {
+                    val item = itemsArr.getJSONObject(i)
+                    val sampleId = if (isVectorsSchema) {
+                        item.optString("difficulty_tag", "")
+                            .ifBlank { item.optString("filename", "vector_$i") }
+                    } else {
+                        item.optString("id", "sample_$i")
+                    }
+                    val imageRef = if (isVectorsSchema) {
+                        item.optString("filename", "").ifBlank { item.optString("rel_path", "") }
+                    } else {
+                        item.optString("image_asset", item.optString("image_path", ""))
+                    }
+                    val itemKey = if (isVectorsSchema) {
+                        item.optString("class_key", "")
+                    } else {
+                        item.optString("item_key", "")
+                    }
+                    val expArr = if (isVectorsSchema) {
+                        item.optJSONArray("onnx_fp32_embedding_512d")
+                    } else {
+                        item.optJSONArray("expected_embedding")
+                    }
                     val bitmap = imageLoader(imageRef)
                     if (bitmap == null || expArr == null) {
                         results.add(
@@ -177,28 +209,53 @@ class OnnxMobileClipPhotoVerifier(
                                 passed = false,
                                 score = 0f,
                                 verifiedMatch = false,
-                                error = if (bitmap == null) "Missing sample image '$imageRef'" else "Missing expected_embedding"
+                                error = if (bitmap == null) {
+                                    "Missing sample image '$imageRef'"
+                                } else {
+                                    "Missing expected embedding"
+                                },
+                                balancedMatchesExpected = false,
+                                highRecallMatchesExpected = false
                             )
                         )
                         continue
                     }
                     try {
                         val expectedVec = FloatArray(expArr.length()) { idx -> expArr.getDouble(idx).toFloat() }
+                        val t0Ns = System.nanoTime()
                         val actualVec = runVisualEmbeddingLocked(ortSession, bitmap, cfg)
+                        val elapsedMs = ((System.nanoTime() - t0Ns) / 1_000_000L).coerceAtLeast(0L)
                         val cos = MobileClipScoring.cosineSimilarity(actualVec, expectedVec)
                         val scoreRes = if (itemKey.isNotBlank()) {
-                            MobileClipScoring.scoreEmbedding(actualVec, itemKey, cfg, ThresholdProfile.BALANCED)
+                            MobileClipScoring.scoreEmbedding(actualVec, itemKey, cfg, ThresholdProfile.BALANCED, embMode)
                         } else {
                             null
                         }
+
+                        val expectedBalObj = item.optJSONObject("expected_pass_balanced")
+                        val balMatch = if (expectedBalObj != null) {
+                            checkThresholdMapMatch(actualVec, cfg, ThresholdProfile.BALANCED, embMode, expectedBalObj)
+                        } else {
+                            true
+                        }
+                        val expectedHrObj = item.optJSONObject("expected_pass_high_recall")
+                        val hrMatch = if (expectedHrObj != null) {
+                            checkThresholdMapMatch(actualVec, cfg, ThresholdProfile.HIGH_RECALL, embMode, expectedHrObj)
+                        } else {
+                            true
+                        }
+
                         results.add(
                             GoldenVectorSampleResult(
                                 sampleId = sampleId,
                                 itemKey = itemKey,
                                 cosineToExpected = cos,
-                                passed = cos >= minCosine,
+                                passed = cos >= minCosine && balMatch && hrMatch,
                                 score = scoreRes?.score ?: 0f,
-                                verifiedMatch = scoreRes?.passed ?: false
+                                verifiedMatch = scoreRes?.passed ?: false,
+                                balancedMatchesExpected = balMatch,
+                                highRecallMatchesExpected = hrMatch,
+                                inferenceMs = elapsedMs
                             )
                         )
                     } finally {
@@ -224,6 +281,29 @@ class OnnxMobileClipPhotoVerifier(
                 }
             }
         }
+    }
+
+    private fun checkThresholdMapMatch(
+        actualVec: FloatArray,
+        cfg: MobileClipConfig,
+        profile: ThresholdProfile,
+        embMode: MobileClipEmbeddingMode,
+        expectedObj: JSONObject
+    ): Boolean {
+        val keys = expectedObj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val expectedPass = expectedObj.getBoolean(k)
+            val actualPass = MobileClipScoring.scoreEmbedding(actualVec, k, cfg, profile, embMode).passed
+            if (actualPass != expectedPass) {
+                Log.w(
+                    TAG,
+                    "Golden parity mismatch for key='$k' profile=$profile: expected=$expectedPass actual=$actualPass"
+                )
+                return false
+            }
+        }
+        return true
     }
 
     private fun inspectAssetsStatus(): VerifierStatus {
@@ -264,9 +344,9 @@ class OnnxMobileClipPhotoVerifier(
         session?.let { return it }
         val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
         val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(2)
+            setIntraOpNumThreads(intraOpThreads.coerceAtLeast(1))
             setInterOpNumThreads(1)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setCPUArenaAllocator(false)
             setMemoryPatternOptimization(true)
             runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
@@ -274,7 +354,7 @@ class OnnxMobileClipPhotoVerifier(
             runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
         }
         return try {
-            val modelFile = ensureAssetCopiedToCache(
+            val modelFile = ensureAssetCopiedToFilesDir(
                 assetPath = "$assetDir/${config.modelInfo.modelFilename}",
                 fileName = config.modelInfo.modelFilename
             )
@@ -289,23 +369,104 @@ class OnnxMobileClipPhotoVerifier(
         }
     }
 
-    private fun ensureAssetCopiedToCache(assetPath: String, fileName: String): File {
-        val dir = File(context.createDeviceProtectedStorageContext().cacheDir, "mobileclip2").apply { mkdirs() }
+    private fun ensureAssetCopiedToFilesDir(assetPath: String, fileName: String): File {
+        val deCtx = context.createDeviceProtectedStorageContext()
+        // Remove any legacy cacheDir copy from older builds so model lives once in filesDir
+        runCatching { File(deCtx.cacheDir, "mobileclip2").deleteRecursively() }
+
+        val dir = File(deCtx.filesDir, "mobileclip2").apply { mkdirs() }
         val outFile = File(dir, fileName)
-        if (outFile.exists() && outFile.length() > 0L) {
-            return outFile
-        }
-        val tmpFile = File(dir, "$fileName.tmp")
-        context.assets.open(assetPath).use { input ->
-            tmpFile.outputStream().use { output ->
-                input.copyTo(output, bufferSize = 64 * 1024)
+        val metaFile = File(dir, "$fileName.meta")
+
+        // Prune stale model/meta files when switching ONNX variants
+        dir.listFiles()?.forEach { child ->
+            if (child.name != fileName && child.name != "$fileName.meta") {
+                runCatching { child.delete() }
             }
         }
+
+        val expectedSize = runCatching {
+            context.assets.openFd(assetPath).use { it.length }
+        }.getOrNull()?.takeIf { it > 0L }
+
+        val apkUpdateTime = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
+
+        if (isExtractedModelValid(outFile, metaFile, fileName, apkUpdateTime, expectedSize)) {
+            return outFile
+        }
+
+        val tmpFile = File(dir, "$fileName.tmp")
+        runCatching { tmpFile.delete() }
+        val digest = MessageDigest.getInstance("SHA-256")
+        var totalWritten = 0L
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
+        context.assets.open(assetPath).use { input ->
+            tmpFile.outputStream().use { output ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                    digest.update(buffer, 0, read)
+                    totalWritten += read
+                }
+                output.fd.sync()
+            }
+        }
+        if (totalWritten <= 0L || (expectedSize != null && totalWritten != expectedSize)) {
+            runCatching { tmpFile.delete() }
+            throw IllegalStateException(
+                "Asset copy size mismatch for $assetPath: wrote=$totalWritten expected=$expectedSize"
+            )
+        }
+        val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
         if (!tmpFile.renameTo(outFile)) {
             tmpFile.copyTo(outFile, overwrite = true)
             tmpFile.delete()
         }
+        metaFile.writeText("$fileName|$apkUpdateTime|$totalWritten|$shaHex")
         return outFile
+    }
+
+    private fun isExtractedModelValid(
+        outFile: File,
+        metaFile: File,
+        fileName: String,
+        apkUpdateTime: Long,
+        expectedSize: Long?
+    ): Boolean {
+        if (!outFile.exists() || !metaFile.exists()) return false
+        val actualSize = outFile.length()
+        if (actualSize <= 0L) return false
+        if (expectedSize != null && actualSize != expectedSize) return false
+
+        val parts = runCatching { metaFile.readText().trim().split('|') }.getOrNull() ?: return false
+        if (parts.size != 4) return false
+        val metaName = parts[0]
+        val metaUpdateTime = parts[1].toLongOrNull() ?: return false
+        val metaSize = parts[2].toLongOrNull() ?: return false
+        val metaSha = parts[3]
+
+        if (metaName != fileName || metaUpdateTime != apkUpdateTime || metaSize != actualSize || metaSha.length != 64) {
+            return false
+        }
+        val diskSha = runCatching { computeFileSha256(outFile) }.getOrNull() ?: return false
+        return diskSha == metaSha
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun runVisualEmbeddingLocked(
@@ -314,20 +475,68 @@ class OnnxMobileClipPhotoVerifier(
         config: MobileClipConfig
     ): FloatArray {
         val ortEnv = env ?: OrtEnvironment.getEnvironment()
-        val width = config.modelInfo.inputWidth
-        val height = config.modelInfo.inputHeight
-        val nchw = preprocessBitmapToNchw(srcBitmap, width, height, config)
-        val shape = longArrayOf(1L, 3L, height.toLong(), width.toLong())
-        val inputName = ortSession.inputNames.firstOrNull()
+        val inputName = config.modelInfo.inputName.takeIf { it in ortSession.inputNames }
+            ?: ortSession.inputNames.firstOrNull()
             ?: throw IllegalStateException("MobileCLIP2 ONNX session has no inputs")
-        OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(nchw), shape).use { tensor ->
-            ortSession.run(mapOf(inputName to tensor)).use { result ->
-                val rawVec = extractFloatVector(result[0].value)
-                return if (config.modelInfo.l2Normalize) {
-                    MobileClipScoring.l2Normalize(rawVec)
-                } else {
-                    rawVec
+
+        val srcArgb = bitmapToArgbImage(srcBitmap)
+        val views = MobileClipImageOps.buildViewsForFraming(srcArgb, config)
+        val outDim = config.modelInfo.outputDim
+        val accum = FloatArray(outDim)
+        val numViews = views.size.coerceAtLeast(1)
+
+        for (view in views) {
+            if (config.preprocessing.applyClahe) {
+                applyMildContrastStretchInPlace(view.pixels)
+            }
+            val nchw = MobileClipScoring.normalizeRgbPixelsToNchw(
+                argbPixels = view.pixels,
+                width = view.width,
+                height = view.height,
+                mean = config.modelInfo.mean,
+                std = config.modelInfo.std
+            )
+            val shape = longArrayOf(1L, 3L, view.height.toLong(), view.width.toLong())
+            OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(nchw), shape).use { tensor ->
+                ortSession.run(mapOf(inputName to tensor)).use { result ->
+                    val rawVec = extractFloatVector(result[0].value)
+                    val normVec = if (config.modelInfo.l2Normalize) {
+                        MobileClipScoring.l2Normalize(rawVec)
+                    } else {
+                        rawVec
+                    }
+                    val n = minOf(outDim, normVec.size)
+                    for (i in 0 until n) {
+                        accum[i] += normVec[i] / numViews.toFloat()
+                    }
                 }
+            }
+        }
+
+        return if (config.modelInfo.l2Normalize) {
+            MobileClipScoring.l2Normalize(accum)
+        } else {
+            accum
+        }
+    }
+
+    private fun bitmapToArgbImage(srcBitmap: Bitmap): ArgbImage {
+        val needsSoftwareCopy = srcBitmap.config != Bitmap.Config.ARGB_8888 ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && srcBitmap.config == Bitmap.Config.HARDWARE)
+        val readable = if (needsSoftwareCopy) {
+            srcBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            srcBitmap
+        }
+        try {
+            val w = readable.width.coerceAtLeast(1)
+            val h = readable.height.coerceAtLeast(1)
+            val pixels = IntArray(w * h)
+            readable.getPixels(pixels, 0, w, 0, 0, w, h)
+            return ArgbImage(w, h, pixels)
+        } finally {
+            if (readable !== srcBitmap) {
+                runCatching { readable.recycle() }
             }
         }
     }
@@ -338,63 +547,6 @@ class OnnxMobileClipPhotoVerifier(
             is Array<*> -> extractFloatVector(value.firstOrNull())
             else -> throw IllegalStateException("Unexpected ONNX output tensor type: ${value?.javaClass?.name}")
         }
-    }
-
-    private fun preprocessBitmapToNchw(
-        src: Bitmap,
-        targetW: Int,
-        targetH: Int,
-        config: MobileClipConfig
-    ): FloatArray {
-        val canvasBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        val pixels = IntArray(targetW * targetH)
-        try {
-            val canvas = Canvas(canvasBitmap)
-            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-            when (config.preprocessing.resizeMode) {
-                MobileClipResizeMode.CENTER_CROP -> {
-                    val srcW = src.width.coerceAtLeast(1)
-                    val srcH = src.height.coerceAtLeast(1)
-                    val side = min(srcW, srcH)
-                    val srcLeft = (srcW - side) / 2
-                    val srcTop = (srcH - side) / 2
-                    val srcRect = Rect(srcLeft, srcTop, srcLeft + side, srcTop + side)
-                    val dstRect = Rect(0, 0, targetW, targetH)
-                    canvas.drawBitmap(src, srcRect, dstRect, paint)
-                }
-                MobileClipResizeMode.LETTERBOX -> {
-                    val pad = config.preprocessing.padValue.coerceIn(0, 255)
-                    canvas.drawColor(Color.rgb(pad, pad, pad))
-                    val scale = min(
-                        targetW.toFloat() / src.width.coerceAtLeast(1),
-                        targetH.toFloat() / src.height.coerceAtLeast(1)
-                    )
-                    val dstW = src.width * scale
-                    val dstH = src.height * scale
-                    val left = (targetW - dstW) / 2f
-                    val top = (targetH - dstH) / 2f
-                    canvas.drawBitmap(src, null, RectF(left, top, left + dstW, top + dstH), paint)
-                }
-                MobileClipResizeMode.STRETCH -> {
-                    canvas.drawBitmap(src, null, Rect(0, 0, targetW, targetH), paint)
-                }
-            }
-            canvasBitmap.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
-        } finally {
-            canvasBitmap.recycle()
-        }
-
-        if (config.preprocessing.applyClahe) {
-            applyMildContrastStretchInPlace(pixels)
-        }
-
-        return MobileClipScoring.normalizeRgbPixelsToNchw(
-            argbPixels = pixels,
-            width = targetW,
-            height = targetH,
-            mean = config.modelInfo.mean,
-            std = config.modelInfo.std
-        )
     }
 
     private fun applyMildContrastStretchInPlace(pixels: IntArray) {
@@ -459,5 +611,6 @@ class OnnxMobileClipPhotoVerifier(
         const val DEFAULT_CONFIG_ASSET = "challenge_config.json"
         const val DEFAULT_GOLDEN_ASSET = "golden_test_vectors.json"
         private const val IDLE_UNLOAD_MS = 60_000L
+        private const val COPY_BUFFER_BYTES = 64 * 1024
     }
 }
