@@ -360,7 +360,6 @@ if (-not $SkipAutoSetup) {
     Write-Host "Remaining on-phone items (ADB cannot tap these silently):" -ForegroundColor Cyan
     Write-Host "  - Open Setup tab -> tap 'Activate Tamper Guard' once you're ready" -ForegroundColor White
     Write-Host "  - Step 5 (Offline Speech): tap 'Download Offline English Model' if needed" -ForegroundColor White
-    Write-Host "  - Step 6 (Samsung One UI): add Android Guardian to 'Never auto sleeping apps'" -ForegroundColor White
     Write-Host "  - Optional: run ADB_Provisioning.bat if you also want Device Owner mode" -ForegroundColor DarkGray
 }
 exit 0

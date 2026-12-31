@@ -14,7 +14,6 @@ data class SetupStepCheck(
     val speechRecognitionVerified: Boolean = false,
     val speechOnDeviceAvailable: Boolean = false,
     val speechMicGranted: Boolean = false,
-    val oneUiNeverSleepingVerified: Boolean = false,
     val currentPrivateDnsMode: String? = null,
     val currentPrivateDnsHost: String? = null,
     val privateDnsAutoManagedByDeviceOwner: Boolean = false
@@ -34,15 +33,12 @@ data class SetupStepCheck(
     val allVerified: Boolean
         get() = completedCount == totalSteps
 
-    /** Full guided setup checklist including Step 5 (Speech) & Step 6 (One UI Never Sleeping). */
+    /** Full guided setup checklist including Step 5 (Offline Speech Recognition). */
     val allStepsCompletedCount: Int
-        get() = completedCount + listOf(
-            speechRecognitionVerified,
-            oneUiNeverSleepingVerified
-        ).count { it }
+        get() = completedCount + if (speechRecognitionVerified) 1 else 0
 
     val allStepsTotal: Int
-        get() = 6
+        get() = 5
 
     val nextPendingStepIndex: Int?
         get() = when {
@@ -86,8 +82,7 @@ object SetupWizardVerifier {
         deviceOwnerPrivateDnsEnforced: Boolean,
         speechRecognitionReady: Boolean = false,
         speechOnDeviceAvailable: Boolean = false,
-        speechMicGranted: Boolean = false,
-        oneUiNeverSleepingConfirmed: Boolean = false
+        speechMicGranted: Boolean = false
     ): SetupStepCheck {
         val dnsOk = isPrivateDnsConfigured(
             expectedHost = expectedPrivateDnsHost,
@@ -103,7 +98,6 @@ object SetupWizardVerifier {
             speechRecognitionVerified = speechRecognitionReady,
             speechOnDeviceAvailable = speechOnDeviceAvailable,
             speechMicGranted = speechMicGranted,
-            oneUiNeverSleepingVerified = oneUiNeverSleepingConfirmed,
             currentPrivateDnsMode = systemPrivateDnsMode?.trim()?.takeIf { it.isNotEmpty() },
             currentPrivateDnsHost = systemPrivateDnsSpecifier?.trim()?.takeIf { it.isNotEmpty() },
             privateDnsAutoManagedByDeviceOwner = deviceOwnerPrivateDnsEnforced
@@ -146,8 +140,7 @@ object SetupWizardVerifier {
             deviceOwnerPrivateDnsEnforced = doDnsEnforced,
             speechRecognitionReady = speechAvail.readyForQuotes,
             speechOnDeviceAvailable = speechAvail.onDeviceAvailable,
-            speechMicGranted = speechAvail.microphonePermissionGranted,
-            oneUiNeverSleepingConfirmed = state.oneUiNeverSleepingConfirmed
+            speechMicGranted = speechAvail.microphonePermissionGranted
         )
     }
 }

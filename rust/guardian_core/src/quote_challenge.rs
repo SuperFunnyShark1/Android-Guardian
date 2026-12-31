@@ -17,6 +17,7 @@ use crate::speech_verify::{verify_spoken_quote, SpeechVerifyConfig, Transcriptio
 
 pub const QUOTE_BANK_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_SESSION_TTL_SECS: u64 = 1800; // 30 min max overall cap
+pub const UNINSTALL_SESSION_TTL_SECS: u64 = 2100; // 35 min max overall cap for uninstall
 /// Session expires only after 5 minutes without making progress (switching tabs
 /// in the GUI does NOT reset progress).
 pub const SESSION_INACTIVITY_TIMEOUT_SECS: u64 = 300;
@@ -1522,6 +1523,12 @@ impl QuoteChallengeManager {
             None
         };
 
+        let effective_ttl = if matches!(action, ProtectedAction::Uninstall) {
+            self.ttl_secs.max(UNINSTALL_SESSION_TTL_SECS)
+        } else {
+            self.ttl_secs
+        };
+
         let session = ActiveSession {
             action,
             quote_ids,
@@ -1530,7 +1537,7 @@ impl QuoteChallengeManager {
             step_idx: 0,
             step_started_at: now,
             last_progress_at: now,
-            expires_at: now + self.ttl_secs,
+            expires_at: now + effective_ttl,
             pause_bumped_to_five: bumped,
             mic_skip_penalty_count: 0,
             last_notice: initial_notice,

@@ -113,13 +113,60 @@ if ($LASTEXITCODE -ne 0 -or $pkgCheck -notmatch "package:") {
     exit 1
 }
 
+function Invoke-AdbRaw {
+    param([string]$Serial, [string[]]$AdbArgs)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = (& $Adb -s $Serial @AdbArgs 2>&1) -join "`n"
+        return [PSCustomObject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Get-DeviceAccounts {
+    param([string]$Serial)
+    $res = Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "dumpsys", "account")
+    $accounts = @()
+    $seen = @{}
+    foreach ($line in ($res.Output -split "`r?`n")) {
+        if ($line -match "Account \{name=([^,]+),\s*type=([^}]+)\}") {
+            $name = $Matches[1].Trim()
+            $type = $Matches[2].Trim()
+            $key = "$type|$name"
+            if (-not $seen.ContainsKey($key)) {
+                $seen[$key] = $true
+                $accounts += [PSCustomObject]@{ Name = $name; Type = $type }
+            }
+        }
+    }
+    return $accounts
+}
+
+function Get-SecondaryUsers {
+    param([string]$Serial)
+    $res = Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "pm", "list", "users")
+    $extra = @()
+    foreach ($line in ($res.Output -split "`r?`n")) {
+        if ($line -match "UserInfo\{(\d+):([^:]+):") {
+            $uid = [int]$Matches[1]
+            $uname = $Matches[2].Trim()
+            if ($uid -ne 0) {
+                $extra += [PSCustomObject]@{ Id = $uid; Name = $uname }
+            }
+        }
+    }
+    return $extra
+}
+
 function Show-ProvisioningStatus {
     param([string]$Serial)
 
-    $permDump = (& $Adb -s $Serial shell dumpsys package $PackageName 2>&1) -join "`n"
+    $permDump = (Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "dumpsys", "package", $PackageName)).Output
     $hasWriteSecure = $permDump -match "android\.permission\.WRITE_SECURE_SETTINGS:\s*granted=true"
 
-    $dpmDump = (& $Adb -s $Serial shell dumpsys device_policy 2>&1) -join "`n"
+    $dpmDump = (Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "dumpsys", "device_policy")).Output
     $isDeviceOwner = $dpmDump -match "Device Owner:[\s\S]{0,400}$([regex]::Escape($PackageName))"
 
     Write-Host ""
@@ -141,12 +188,12 @@ function Invoke-GrantWriteSecure {
 
     Write-Host ""
     Write-Host "Running: adb -s $Serial shell pm grant $PackageName android.permission.WRITE_SECURE_SETTINGS" -ForegroundColor DarkGray
-    $out = (& $Adb -s $Serial shell pm grant $PackageName android.permission.WRITE_SECURE_SETTINGS 2>&1) -join "`n"
-    if ($LASTEXITCODE -eq 0) {
+    $res = Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "pm", "grant", $PackageName, "android.permission.WRITE_SECURE_SETTINGS")
+    if ($res.ExitCode -eq 0) {
         Write-Host "SUCCESS: WRITE_SECURE_SETTINGS granted! Accessibility Self-Heal is now enabled." -ForegroundColor Green
     } else {
-        Write-Host "FAILED (exit code $LASTEXITCODE):" -ForegroundColor Red
-        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor Red }
+        Write-Host "FAILED (exit code $($res.ExitCode)):" -ForegroundColor Red
+        if (-not [string]::IsNullOrWhiteSpace($res.Output)) { Write-Host $res.Output -ForegroundColor Red }
     }
 }
 
@@ -156,31 +203,72 @@ function Invoke-SetDeviceOwner {
         [switch]$SkipConfirm
     )
 
-    if (-not $SkipConfirm) {
-        Write-Host ""
-        Write-Host "NOTE: Setting Device Owner requires temporarily removing Google/Samsung accounts" -ForegroundColor Yellow
-        Write-Host "      from your phone (Settings -> Accounts and backup -> Manage accounts)." -ForegroundColor Yellow
-        Write-Host "      You can sign back into your accounts right after it succeeds." -ForegroundColor Yellow
-        $confirm = Read-Host "Proceed with setting Device Owner? (Y/N)"
-        if ($confirm -notmatch "^[Yy]") {
-            Write-Host "Cancelled." -ForegroundColor DarkGray
-            return
-        }
-    }
+    while ($true) {
+        $accounts = @(Get-DeviceAccounts -Serial $Serial)
+        $extraUsers = @(Get-SecondaryUsers -Serial $Serial)
 
-    Write-Host ""
-    Write-Host "Running: adb -s $Serial shell dpm set-device-owner $AdminComponent" -ForegroundColor DarkGray
-    $out = (& $Adb -s $Serial shell dpm set-device-owner $AdminComponent 2>&1) -join "`n"
-    if ($LASTEXITCODE -eq 0 -and $out -notmatch "Error|Exception|Not allowed") {
-        Write-Host "SUCCESS: Device Owner is now active!" -ForegroundColor Green
-        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor DarkGray }
-    } else {
-        Write-Host "FAILED to set Device Owner:" -ForegroundColor Red
-        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor Red }
-        if ($out -match "accounts on the device|already several users") {
+        if ($accounts.Count -gt 0 -or $extraUsers.Count -gt 0) {
             Write-Host ""
-            Write-Host "TIP: Remove all accounts under Settings -> Accounts and backup -> Manage accounts" -ForegroundColor Yellow
-            Write-Host "     (and any Work Profile / Secure Folder / Dual Messenger users), then try again." -ForegroundColor Yellow
+            Write-Host "Android blocks Device Owner while accounts or secondary profiles exist." -ForegroundColor Yellow
+            Write-Host "(Android security does not allow non-root ADB to delete your accounts automatically.)" -ForegroundColor DarkGray
+
+            if ($accounts.Count -gt 0) {
+                Write-Host ""
+                Write-Host "Accounts currently on your phone ($($accounts.Count)):" -ForegroundColor Cyan
+                foreach ($acc in $accounts) {
+                    Write-Host "  - $($acc.Name)  [$($acc.Type)]" -ForegroundColor White
+                }
+            }
+            if ($extraUsers.Count -gt 0) {
+                Write-Host ""
+                Write-Host "Secondary users/profiles detected ($($extraUsers.Count)):" -ForegroundColor Cyan
+                foreach ($u in $extraUsers) {
+                    Write-Host "  - User $($u.Id): $($u.Name) (e.g., Secure Folder / Work Profile / Dual Messenger)" -ForegroundColor White
+                }
+            }
+
+            if ($SkipConfirm) {
+                Write-Host ""
+                Write-Host "Remove the items above on your phone and re-run." -ForegroundColor Yellow
+                return
+            }
+
+            Write-Host ""
+            Write-Host "Opening 'Manage accounts' directly on your phone..." -ForegroundColor Green
+            Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS") | Out-Null
+
+            $resp = (Read-Host "Remove those accounts on your phone, then press ENTER to check again & set Device Owner (or type Q to cancel)").Trim()
+            if ($resp -match "^[Qq]") {
+                Write-Host "Cancelled." -ForegroundColor DarkGray
+                return
+            }
+            continue
+        }
+
+        if (-not $SkipConfirm) {
+            Write-Host ""
+            Write-Host "0 blocking accounts detected — ready to activate Device Owner!" -ForegroundColor Green
+        }
+
+        Write-Host "Running: adb -s $Serial shell dpm set-device-owner $AdminComponent" -ForegroundColor DarkGray
+        $res = Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "dpm", "set-device-owner", $AdminComponent)
+        if ($res.ExitCode -eq 0 -and $res.Output -notmatch "Error|Exception|Not allowed") {
+            Write-Host "SUCCESS: Device Owner is now ACTIVE!" -ForegroundColor Green
+            if (-not [string]::IsNullOrWhiteSpace($res.Output)) { Write-Host $res.Output -ForegroundColor DarkGray }
+            if (-not $SkipConfirm) {
+                Write-Host ""
+                Write-Host "Opening 'Add account' on your phone so you can sign right back in..." -ForegroundColor Cyan
+                Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS") | Out-Null
+            }
+            return
+        } else {
+            Write-Host "FAILED to set Device Owner:" -ForegroundColor Red
+            if (-not [string]::IsNullOrWhiteSpace($res.Output)) { Write-Host $res.Output -ForegroundColor Red }
+            if (-not $SkipConfirm) {
+                $retry = (Read-Host "Press R to retry, or ENTER to return to menu").Trim()
+                if ($retry -match "^[Rr]") { continue }
+            }
+            return
         }
     }
 }
@@ -203,13 +291,13 @@ function Invoke-RemoveActiveAdmin {
 
     Write-Host ""
     Write-Host "Running: adb -s $Serial shell dpm remove-active-admin $AdminComponent" -ForegroundColor DarkGray
-    $out = (& $Adb -s $Serial shell dpm remove-active-admin $AdminComponent 2>&1) -join "`n"
-    if ($LASTEXITCODE -eq 0 -and $out -notmatch "Error|Exception|Not allowed") {
+    $res = Invoke-AdbRaw -Serial $Serial -AdbArgs @("shell", "dpm", "remove-active-admin", $AdminComponent)
+    if ($res.ExitCode -eq 0 -and $res.Output -notmatch "Error|Exception|Not allowed") {
         Write-Host "SUCCESS: Active admin removed." -ForegroundColor Green
-        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor DarkGray }
+        if (-not [string]::IsNullOrWhiteSpace($res.Output)) { Write-Host $res.Output -ForegroundColor DarkGray }
     } else {
         Write-Host "FAILED to remove active admin:" -ForegroundColor Red
-        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor Red }
+        if (-not [string]::IsNullOrWhiteSpace($res.Output)) { Write-Host $res.Output -ForegroundColor Red }
     }
 }
 
@@ -228,7 +316,7 @@ while ($true) {
     Write-Host ""
     Write-Host "Choose an ADB Provisioning Command:" -ForegroundColor White
     Write-Host "  [1] Grant WRITE_SECURE_SETTINGS (Accessibility Self-Heal — Recommended)" -ForegroundColor Green
-    Write-Host "  [2] Set Device Owner (OS-Level Lock — remove accounts first)" -ForegroundColor Cyan
+    Write-Host "  [2] Set Device Owner (Guided: auto-lists accounts & opens Manage Accounts)" -ForegroundColor Cyan
     Write-Host "  [3] Run Both [1] and [2]" -ForegroundColor Cyan
     Write-Host "  [4] Debug Recovery Only: Remove Active Admin (requires testOnly debug build)" -ForegroundColor Yellow
     Write-Host "  [5] Refresh Status" -ForegroundColor Gray

@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -334,7 +336,13 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         ) { innerPadding ->
-                            Box(modifier = Modifier.padding(innerPadding)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                                    .consumeWindowInsets(innerPadding)
+                                    .imePadding()
+                            ) {
                                 GuardianTabContent(
                                     selectedTab = selectedTab,
                                     onSelectTab = { nextTab ->
@@ -664,7 +672,6 @@ private fun GuardianTabContent(
                 onToggleThemeSound = onToggleThemeSound,
                 onRefreshSetupChecks = { viewModel.refreshServicePermissions() },
                 onActivateTamperGuard = { viewModel.activateTamperGuardIfVerified() },
-                onSetOneUiNeverSleepingConfirmed = { viewModel.setOneUiNeverSleepingConfirmed(it) },
                 onRequestUninstall = {
                     viewModel.startChallenge("uninstall", "launch_uninstaller", "Uninstall Android Guardian")
                     onSelectTab(TAB_CHALLENGE)

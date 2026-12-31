@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -25,6 +29,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,11 +43,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -76,6 +83,8 @@ import com.androidguardian.ui.theme.LocalGuardianColors
 import com.androidguardian.ui.theme.QuoteAttributionStyle
 import com.androidguardian.ui.theme.QuoteInputStyle
 import com.androidguardian.ui.theme.QuotePassageStyle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 
 private val NoOpTextToolbar = object : TextToolbar {
@@ -90,6 +99,7 @@ private val NoOpTextToolbar = object : TextToolbar {
     ) {}
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChallengeRunnerScreen(
     challenge: ActiveChallengeState?,
@@ -145,10 +155,18 @@ fun ChallengeRunnerScreen(
         )
     }
     val speechUiState by speechController.uiState.collectAsState()
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    val stopQuoteAudio: () -> Unit = {
+        runCatching {
+            player?.pause()
+            player?.seekTo(0L)
+        }
+    }
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            stopQuoteAudio()
             speechController.startListening()
         } else {
             Toast.makeText(context, "Microphone permission denied. You can also use Skip Mic.", Toast.LENGTH_SHORT).show()
@@ -157,18 +175,19 @@ fun ChallengeRunnerScreen(
     DisposableEffect(speechController) {
         onDispose { speechController.destroy() }
     }
-
-    var player by remember { mutableStateOf<ExoPlayer?>(null) }
     DisposableEffect(Unit) {
         onDispose {
             player?.release()
             player = null
         }
     }
+    val coroutineScope = rememberCoroutineScope()
+    val typingBringIntoView = remember { BringIntoViewRequester() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -416,6 +435,9 @@ fun ChallengeRunnerScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
+                    if (speechUiState.isListening) {
+                        speechController.cancel()
+                    }
                     if (audioAvailable && normalizedAudioPath != null) {
                         val activePlayer = player ?: ExoPlayer.Builder(context).build().also {
                             player = it
@@ -425,9 +447,15 @@ fun ChallengeRunnerScreen(
                         activePlayer.play()
                     }
                 },
-                enabled = audioAvailable
+                enabled = audioAvailable && !speechUiState.isListening
             ) {
-                Text(if (audioAvailable) "Play / Replay Audio" else "Audio Not Synced")
+                Text(
+                    when {
+                        !audioAvailable -> "Audio Not Synced"
+                        speechUiState.isListening -> "Audio Disabled While Recording"
+                        else -> "Play / Replay Audio"
+                    }
+                )
             }
         }
 
@@ -455,19 +483,41 @@ fun ChallengeRunnerScreen(
                 Button(
                     onClick = {
                         if (speechUiState.isListening) {
-                            speechController.stopListening()
+                            speechController.finishAndVerify()
                         } else if (!speechController.hasMicrophonePermission()) {
+                            stopQuoteAudio()
                             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         } else {
+                            stopQuoteAudio()
                             speechController.startListening()
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        if (speechUiState.isListening) "Listening... Tap When Finished"
-                        else "Speak Quote (Offline Preferred)"
+                        if (speechUiState.isListening) "Done Speaking — Verify"
+                        else "Start Speaking"
                     )
+                }
+                if (speechUiState.isListening) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Mic Level",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChMuted
+                        )
+                        LinearProgressIndicator(
+                            progress = { speechUiState.micLevel.coerceIn(0.04f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = ChEmber
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { speechController.cancel() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Clear & Restart Recording")
+                    }
                 }
                 speechUiState.statusMessage?.let { status ->
                     Text(
@@ -476,14 +526,14 @@ fun ChallengeRunnerScreen(
                         color = ChEmber
                     )
                 }
-                if (speechUiState.partialTranscript.isNotBlank()) {
+                if (speechUiState.liveTranscript.isNotBlank()) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
                         border = BorderStroke(1.dp, ChBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Heard: ${speechUiState.partialTranscript}",
+                            text = "Heard so far: ${speechUiState.liveTranscript}",
                             style = MaterialTheme.typography.bodySmall,
                             color = ChText,
                             modifier = Modifier.padding(10.dp)
@@ -598,22 +648,38 @@ fun ChallengeRunnerScreen(
                         }
                     }
                 } else {
-                    CompositionLocalProvider(LocalTextToolbar provides NoOpTextToolbar) {
-                        OutlinedTextField(
-                            value = typedInput,
-                            onValueChange = { typedInput = it },
-                            textStyle = QuoteInputStyle,
-                            label = { Text("Type current segment (copy/paste disabled)") },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 3
-                        )
-                    }
-                    Button(
-                        onClick = { onSubmitTyped(typedInput) },
-                        enabled = typedInput.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(typingBringIntoView),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Verify Segment")
+                        CompositionLocalProvider(LocalTextToolbar provides NoOpTextToolbar) {
+                            OutlinedTextField(
+                                value = typedInput,
+                                onValueChange = { typedInput = it },
+                                textStyle = QuoteInputStyle,
+                                label = { Text("Type current segment (copy/paste disabled)") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusEvent { focusState ->
+                                        if (focusState.isFocused) {
+                                            coroutineScope.launch {
+                                                delay(220L)
+                                                typingBringIntoView.bringIntoView()
+                                            }
+                                        }
+                                    },
+                                minLines = 3
+                            )
+                        }
+                        Button(
+                            onClick = { onSubmitTyped(typedInput) },
+                            enabled = typedInput.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Verify Segment")
+                        }
                     }
                 }
             }

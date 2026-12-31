@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -74,7 +73,6 @@ fun OnboardingScreen(
     onToggleThemeSound: (Boolean) -> Unit = {},
     onRefreshSetupChecks: () -> Unit = {},
     onActivateTamperGuard: () -> Unit = {},
-    onSetOneUiNeverSleepingConfirmed: (Boolean) -> Unit = {},
     onRequestUninstall: () -> Unit = {},
     onRequestReleaseDeviceOwner: () -> Unit = {},
     onPrepareFastDevUninstall: () -> Boolean = { false }
@@ -153,7 +151,7 @@ fun OnboardingScreen(
                     text = if (tamperGuardActive) {
                         "Settings tamper blocking is permanently armed across Accessibility, Notification Access, Battery, Private DNS, and App Info (even while YouTube & Reels are paused)."
                     } else {
-                        "Settings tamper blocking stays OFF until core steps 1–4 are verified (${setupCheck.completedCount}/4), so you can configure Battery, Private DNS, Speech, and One UI freely."
+                        "Settings tamper blocking stays OFF until core steps 1–4 are verified (${setupCheck.completedCount}/4), so you can configure Battery, Private DNS, and Speech freely."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -423,68 +421,6 @@ fun OnboardingScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Open Voice Input Settings")
-                    }
-                }
-            }
-        )
-
-        // Step 6: Samsung One UI — Never Auto Sleeping Apps
-        GuidedSetupStepCard(
-            stepNumber = 6,
-            title = "One UI: Never Auto Sleeping Apps",
-            verified = setupCheck.oneUiNeverSleepingVerified,
-            defaultExpanded = !setupCheck.oneUiNeverSleepingVerified && setupCheck.allVerified && setupCheck.speechRecognitionVerified,
-            statusDetail = if (setupCheck.oneUiNeverSleepingVerified) {
-                "Confirmed — Added to Never Auto Sleeping Apps"
-            } else {
-                "Recommended (Samsung One UI) — Prevents One UI Device Care from sleeping Guardian"
-            },
-            summary = "Samsung One UI can still freeze background services unless Android Guardian is added to 'Never auto sleeping apps'. (Android does not let apps verify this automatically.)",
-            tutorialSteps = listOf(
-                "Tap 'Open Samsung Battery Settings' below.",
-                "Go to 'Background usage limits' -> 'Never auto sleeping apps'.",
-                "Tap '+' in the top-right corner, select 'Android Guardian', and tap 'Add'.",
-                "Return here and tap 'Mark as Added' below."
-            ),
-            actions = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            val samsungBattery = Intent().setComponent(
-                                ComponentName(
-                                    "com.samsung.android.lool",
-                                    "com.samsung.android.sm.battery.ui.BatteryActivity"
-                                )
-                            )
-                            val samsungDeviceCare = Intent("com.samsung.android.sm.ACTION_BATTERY")
-                            val appDetails = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:${context.packageName}")
-                            )
-                            val batteryOpt = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                            launchSettingsWithFallbacks(
-                                context,
-                                listOf(samsungBattery, samsungDeviceCare, appDetails, batteryOpt)
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Open Samsung Battery Settings")
-                    }
-                    OutlinedButton(
-                        onClick = { onSetOneUiNeverSleepingConfirmed(!setupCheck.oneUiNeverSleepingVerified) },
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (setupCheck.oneUiNeverSleepingVerified) semantics.success else semantics.accent
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            if (setupCheck.oneUiNeverSleepingVerified) {
-                                "Added (Tap to Undo)"
-                            } else {
-                                "Mark as Added"
-                            }
-                        )
                     }
                 }
             }

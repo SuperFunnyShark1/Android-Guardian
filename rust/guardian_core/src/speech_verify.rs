@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::quote_challenge::levenshtein_distance;
 
 pub const DEFAULT_SPEECH_MATCH_THRESHOLD: f32 = 0.72;
+/// Accent-friendly threshold scaling for longer quotes where STT error compounds.
+pub const MEDIUM_LONG_QUOTE_WORDS: usize = 25;
+pub const MEDIUM_LONG_SPEECH_MATCH_THRESHOLD: f32 = 0.65;
+pub const VERY_LONG_QUOTE_WORDS: usize = 40;
+pub const VERY_LONG_SPEECH_MATCH_THRESHOLD: f32 = 0.60;
 pub const DEFAULT_SPEECH_MIN_DURATION_RATIO: f32 = 0.35;
 pub const DEFAULT_SPEECH_MIN_VAD_RATIO: f32 = 0.15;
 pub const DEFAULT_SPEECH_MAX_RECORD_SECONDS: u64 = 60;
@@ -332,6 +337,60 @@ pub fn max_word_edit_distance(word_len: usize) -> usize {
     }
 }
 
+/// Simplified accent-tolerant phonetic signature for words >= 5 chars.
+/// Normalizes common non-native accent & STT confusions (v/b, th/d/t, ph/f,
+/// c/k/q, z/s, double letters, and weak vowel differences).
+fn accent_phonetic_key(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    let replaced = lower
+        .replace("ce", "se")
+        .replace("ci", "si")
+        .replace("cy", "si")
+        .replace("ph", "f")
+        .replace("th", "t")
+        .replace("ch", "s")
+        .replace("sh", "s")
+        .replace("ck", "k")
+        .replace("qu", "k")
+        .replace("gh", "");
+    let mut out = String::with_capacity(replaced.len());
+    let mut prev: Option<char> = None;
+    for (idx, ch) in replaced.chars().enumerate() {
+        let mapped = match ch {
+            'v' | 'b' => 'b',
+            'c' | 'k' | 'q' => 'k',
+            'z' | 's' => 's',
+            'd' | 't' => 't',
+            'j' | 'g' => 'g',
+            'y' => 'i',
+            'a' | 'e' | 'i' | 'o' | 'u' => {
+                // Keep leading vowel as 'a', drop interior weak vowels
+                if idx == 0 {
+                    'a'
+                } else {
+                    continue;
+                }
+            }
+            other => other,
+        };
+        if prev != Some(mapped) {
+            out.push(mapped);
+            prev = Some(mapped);
+        }
+    }
+    out
+}
+
+pub fn effective_match_threshold(base_threshold: f32, total_words: usize) -> f32 {
+    if total_words >= VERY_LONG_QUOTE_WORDS {
+        base_threshold.min(VERY_LONG_SPEECH_MATCH_THRESHOLD)
+    } else if total_words >= MEDIUM_LONG_QUOTE_WORDS {
+        base_threshold.min(MEDIUM_LONG_SPEECH_MATCH_THRESHOLD)
+    } else {
+        base_threshold
+    }
+}
+
 pub fn words_match_tolerant(expected: &str, spoken: &str) -> bool {
     if expected == spoken {
         return true;
@@ -341,10 +400,23 @@ pub fn words_match_tolerant(expected: &str, spoken: &str) -> bool {
     let exp_len = expected.chars().count();
     let spk_len = spoken.chars().count();
     let max_dist = max_word_edit_distance(exp_len);
-    if exp_len.abs_diff(spk_len) > max_dist {
-        return false;
+    if exp_len.abs_diff(spk_len) <= max_dist && levenshtein_distance(expected, spoken) <= max_dist {
+        return true;
     }
-    levenshtein_distance(expected, spoken) <= max_dist
+    // Accent-tolerant phonetic match for longer words (>= 5 chars) so accented
+    // pronunciations (e.g., "virtue"/"birtue", "diligence"/"deligens") pass.
+    if exp_len >= 5 && spk_len >= 4 && exp_len.abs_diff(spk_len) <= 3 {
+        let exp_key = accent_phonetic_key(expected);
+        let spk_key = accent_phonetic_key(spoken);
+        if exp_key.len() >= 3 && spk_key.len() >= 3 {
+            let key_dist = levenshtein_distance(&exp_key, &spk_key);
+            let allowed_key_dist = if exp_key.len() >= 6 { 1 } else { 0 };
+            if key_dist <= allowed_key_dist {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Aligns `expected` against `spoken` using order-preserving LCS dynamic
@@ -514,7 +586,9 @@ pub fn verify_spoken_quote(
         .count();
     let matched_ratio = matched_words as f32 / total_words as f32;
 
-    if matched_ratio >= config.speech_match_threshold {
+    let required_threshold = effective_match_threshold(config.speech_match_threshold, total_words);
+
+    if matched_ratio >= required_threshold {
         SpeechVerificationResult {
             passed: true,
             matched_ratio,
@@ -533,7 +607,7 @@ pub fn verify_spoken_quote(
             transcript: output.transcript.trim().to_string(),
             failure_reason: Some(SpeechFailureReason::LowMatchScore {
                 matched_ratio,
-                required_ratio: config.speech_match_threshold,
+                required_ratio: required_threshold,
             }),
             word_diffs,
         }
@@ -693,5 +767,22 @@ mod tests {
         assert_eq!(mapped.len(), 8);
         assert_eq!(mapped[5].0, "faith");
         assert_eq!(mapped[5].1, WordDiffKind::Missing);
+    }
+
+    #[test]
+    fn long_quotes_use_accent_tolerant_threshold_and_phonetic_matching() {
+        let cfg = SpeechVerifyConfig::default();
+        assert!((effective_match_threshold(0.72, 12) - 0.72).abs() < f32::EPSILON);
+        assert!((effective_match_threshold(0.72, 28) - 0.65).abs() < f32::EPSILON);
+        assert!((effective_match_threshold(0.72, 45) - 0.60).abs() < f32::EPSILON);
+        assert!(words_match_tolerant("diligence", "deligens"));
+        assert!(words_match_tolerant("virtue", "birtue"));
+        assert!(!words_match_tolerant("diligence", "banana"));
+
+        // 28-word quote with ~68% accented accuracy passes under 65% long-quote threshold
+        let expected = "Watch your thoughts for they become your words and watch your words for they become your actions and watch your actions for they become your lasting virtue today";
+        let spoken = "watch your tots for they become your words and watch your words for they become your actions and watch your for become your lasting birtue";
+        let res = verify_spoken_quote(expected, None, &mk_out(spoken, 12_000, None), &cfg);
+        assert!(res.passed, "expected accented long quote to pass: {res:?}");
     }
 }

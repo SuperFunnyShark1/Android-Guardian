@@ -619,11 +619,6 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         return true
     }
 
-    fun setOneUiNeverSleepingConfirmed(confirmed: Boolean) {
-        repository.mutateState { it.copy(oneUiNeverSleepingConfirmed = confirmed) }
-        refreshSetupCheck()
-    }
-
     fun refreshServicePermissions() {
         val app = getApplication<Application>()
         _notificationAccessGranted.value = GuardianRepository.isNotificationListenerEnabled(app)

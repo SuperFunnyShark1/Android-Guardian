@@ -23,7 +23,6 @@ Double-click **`Install_to_Phone.bat`** (runs [`scripts/install_to_phone.ps1`](s
 - **Remaining on-phone taps** (Android/Samsung do not allow ADB to tap these silently):
   - Open the **Setup** tab → tap **Activate Tamper Guard** when ready.
   - **Step 5 (Offline Speech):** Tap **Download Offline English Model** (or open Voice Input settings) if not already installed.
-  - **Step 6 (Samsung One UI):** Add Android Guardian under **Settings → Battery → Background usage limits → Never auto sleeping apps**.
 
 ### 2. `ADB_Provisioning.bat` — Optional OS-Level Protection & Self-Heal
 Double-click **`ADB_Provisioning.bat`** (runs [`scripts/adb_provisioning.ps1`](scripts/adb_provisioning.ps1)) with your phone connected over USB to view live provisioning status and run:
@@ -57,7 +56,7 @@ Double-click **`ADB_Provisioning.bat`** (runs [`scripts/adb_provisioning.ps1`](s
   - Multi-step challenge verification: audio playback, no-paste segment typing with typo tolerance, Cloze recall practice, offline-preferred `SpeechRecognizer` verification, optional `TYPE_STEP_COUNTER` step-gate, and HMAC external NFC/QR proof hooks.
   - **Quote of the Day** tab with daily cycling, commentary toggle, audio playback, and *Carry Into Today* commitment.
 - **Guided Setup Wizard & Device Owner Mode**
-  - Guides through core Steps 1–4 (Accessibility, Notification Access, Unrestricted Battery, and CleanBrowsing Adult Filter Private DNS `adult-filter-dns.cleanbrowsing.org`), keeping Settings tamper blocking disarmed until Steps 1–4 are verified, plus Step 5 (in-app Offline Speech Recognition / English voice model download) and Step 6 (Samsung One UI *Never auto sleeping apps*).
+  - Guides through core Steps 1–4 (Accessibility, Notification Access, Unrestricted Battery, and CleanBrowsing Adult Filter Private DNS `adult-filter-dns.cleanbrowsing.org`), keeping Settings tamper blocking disarmed until Steps 1–4 are verified, plus Step 5 (in-app Offline Speech Recognition / English voice model download).
   - Supports **Device Owner** enforcement (`GuardianDeviceAdminReceiver` + `DeviceOwnerManager`) for uninstall blocking, OS app suspension, locked Private DNS, `WRITE_SECURE_SETTINGS` Accessibility self-heal (`GuardianBootReceiver`), and clean challenge-gated exit via `clearDeviceOwnerApp()`.
 - **Animated Seasonal Themes, Satoshi Typography & Readability**
   - Styled with the **Satoshi** geometric sans-serif typeface (`res/font/satoshi_*.ttf`), pure white outlined screen titles (`OutlinedGuardianText`), and crisp drop-shadowed white typography over animated transparent backgrounds (while Quote passages keep serious serif typography).
