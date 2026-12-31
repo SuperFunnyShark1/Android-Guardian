@@ -88,6 +88,7 @@ import com.androidguardian.ui.theme.LocalGuardianColors
 import com.androidguardian.ui.theme.OutlinedGuardianText
 import com.androidguardian.ui.theme.ResolvedAppTheme
 import com.androidguardian.ui.theme.guardianCardColors
+import com.androidguardian.wear.contract.WearSleepProxyState
 import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -109,6 +110,8 @@ fun AlarmsScreen(
     onToggleAlarm: (String, Boolean) -> Boolean = { _, _ -> false },
     onDeleteAlarm: (String) -> Boolean = { false },
     onSetDebugFakeSleepMode: (DebugFakeSleepMode) -> Unit = {},
+    onTestWatchVibration: () -> Unit = {},
+    onSendDebugCompanionSample: (WearSleepProxyState) -> Unit = {},
     onTriggerDebugAlarmNow: (AlarmType) -> Unit = {},
     onTriggerDebugAlarmIn10s: (AlarmType) -> Unit = {},
     onTriggerDebugWakeUpCheckNow: () -> Unit = {},
@@ -474,6 +477,27 @@ fun AlarmsScreen(
                             "Galaxy Watch 7 (${readiness.watchStatus.detail.ifBlank { "Checked" }})",
                             readiness.watchStatus.detected
                         )
+                        val companionStateLabel = when {
+                            readiness.watchStatus.companionReachable -> "Installed & Reachable"
+                            readiness.watchStatus.companionAppInstalled -> "Installed (Offline)"
+                            else -> "Not Installed / Unreachable"
+                        }
+                        ReadinessStatusRow(
+                            "Watch Companion ($companionStateLabel)",
+                            readiness.watchStatus.companionReachable
+                        )
+                        val batText = readiness.watchStatus.companionBatteryPercent?.let { "$it%" } ?: "—"
+                        val sensorText = readiness.watchStatus.companionSensorSource ?: "Standard"
+                        val sampleText = readiness.watchStatus.companionLastSampleAgeMs?.let { ageMs ->
+                            val mins = ageMs / 60_000L
+                            val st = readiness.watchStatus.companionLastSampleState?.replace('_', ' ') ?: "UNKNOWN"
+                            "${mins}m ago · $st"
+                        } ?: "No sample yet"
+                        Text(
+                            text = "Watch Companion: Battery $batText · Sensor: $sensorText · Last Sleep Sample: $sampleText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         ReadinessStatusRow(
                             "Health Connect READ_SLEEP",
                             readiness.healthConnectSleepGranted
@@ -509,6 +533,9 @@ fun AlarmsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            OutlinedButton(onClick = onTestWatchVibration) {
+                                Text("Test Watch Vibration")
+                            }
                             val missingRuntimePerms = buildList {
                                 if (!readiness.cameraPermissionGranted) add(Manifest.permission.CAMERA)
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !readiness.canPostNotifications) {
@@ -614,6 +641,21 @@ fun AlarmsScreen(
                                     onClick = { onSetDebugFakeSleepMode(mode) },
                                     label = { Text(mode.displayName, style = MaterialTheme.typography.labelSmall) }
                                 )
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onSendDebugCompanionSample(WearSleepProxyState.DEEP_SLEEP_LIKELY) }
+                            ) {
+                                Text("Fake Watch Sample: Deep", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = { onSendDebugCompanionSample(WearSleepProxyState.LIGHT_OR_REM_OR_AWAKE) }
+                            ) {
+                                Text("Fake Watch Sample: Light", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

@@ -98,6 +98,7 @@ tasks.register("verifyNdkMatch") {
 }
 
 dependencies {
+    implementation(project(":wear-contract"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -110,6 +111,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.play.services.wearable)
     implementation(libs.okhttp)
     implementation(libs.mlkit.language.id)
     implementation(libs.mlkit.translate)

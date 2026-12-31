@@ -14,6 +14,8 @@ import com.androidguardian.alarm.data.MorningFocusLockManager
 import com.androidguardian.alarm.model.AlarmRuntimePhase
 import com.androidguardian.alarm.model.AlarmStoreSnapshot
 import com.androidguardian.alarm.model.GuardianAlarm
+import com.androidguardian.alarm.sleep.WearCompanionClient
+import com.androidguardian.wear.contract.WearProtocol
 import kotlin.random.Random
 
 object AlarmScheduler {
@@ -104,6 +106,22 @@ object AlarmScheduler {
                     val firePi = buildAlarmFirePendingIntent(context, alarm.id, triggerMs, fireKey)
                     scheduleAlarmClock(context, am, triggerMs, firePi)
                     trackedKeys.add(fireKey)
+
+                    if (alarm.watchSleepCheckEnabled) {
+                        val armLeadMs = WearProtocol.DEFAULT_SLEEP_WINDOW_MINUTES * 60_000L
+                        val armAtMs = (triggerMs - armLeadMs).coerceAtLeast(nowEpochMs + 2_000L)
+                        if (armAtMs < triggerMs) {
+                            val armKey = "watch_arm:${alarm.id}"
+                            val armPi = buildWatchSleepArmPendingIntent(
+                                context = context,
+                                alarmId = alarm.id,
+                                triggerEpochMs = triggerMs,
+                                requestKey = armKey
+                            )
+                            scheduleExactOrAllowIdle(am, context, armAtMs, armPi)
+                            trackedKeys.add(armKey)
+                        }
+                    }
                 }
 
                 val reminders = AlarmReminderPlanner.planReminders(
@@ -233,6 +251,7 @@ object AlarmScheduler {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
         cancelAllTrackedPendingIntents(context, am)
         saveTrackedKeys(context, emptySet())
+        WearCompanionClient.sendSleepDisarmAsync(context, "")
     }
 
     private fun scheduleAlarmClock(
@@ -351,6 +370,25 @@ object AlarmScheduler {
         )
     }
 
+    private fun buildWatchSleepArmPendingIntent(
+        context: Context,
+        alarmId: String,
+        triggerEpochMs: Long,
+        requestKey: String
+    ): PendingIntent {
+        val intent = Intent(context, AlarmTriggerReceiver::class.java).apply {
+            action = AlarmTriggerReceiver.ACTION_WATCH_SLEEP_ARM
+            putExtra(AlarmTriggerReceiver.EXTRA_ALARM_ID, alarmId)
+            putExtra(AlarmTriggerReceiver.EXTRA_SCHEDULED_TRIGGER_MS, triggerEpochMs)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestKey.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun cancelAllTrackedPendingIntents(context: Context, am: AlarmManager?) {
         val prefs = context.createDeviceProtectedStorageContext()
             .getSharedPreferences(DE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -361,6 +399,7 @@ object AlarmScheduler {
                     key.startsWith("fire:") || key.startsWith("snooze:") -> AlarmTriggerReceiver.ACTION_ALARM_FIRE
                     key.startsWith("recheck:") -> AlarmTriggerReceiver.ACTION_DEEP_SLEEP_RECHECK
                     key.startsWith("rem:") -> AlarmTriggerReceiver.ACTION_PRE_ALARM_REMINDER
+                    key.startsWith("watch_arm:") -> AlarmTriggerReceiver.ACTION_WATCH_SLEEP_ARM
                     key == "morning_lock_expire" -> AlarmTriggerReceiver.ACTION_MORNING_LOCK_EXPIRED
                     key == KEY_WAKEUP_CHECK -> AlarmTriggerReceiver.ACTION_WAKEUP_CHECK_FIRE
                     else -> continue

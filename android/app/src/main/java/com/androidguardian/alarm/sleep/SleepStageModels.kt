@@ -32,7 +32,13 @@ data class WatchStatus(
     val watchName: String? = null,
     val bluetoothPermissionGranted: Boolean = false,
     val companionInstalled: Boolean = false,
-    val detail: String = ""
+    val detail: String = "",
+    val companionAppInstalled: Boolean = false,
+    val companionReachable: Boolean = false,
+    val companionBatteryPercent: Int? = null,
+    val companionSensorSource: String? = null,
+    val companionLastSampleAgeMs: Long? = null,
+    val companionLastSampleState: String? = null
 )
 
 interface WatchDetector {

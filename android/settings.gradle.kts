@@ -22,3 +22,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "AndroidGuardian"
 include(":app")
+include(":wear-contract")
+include(":wear")

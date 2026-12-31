@@ -277,9 +277,16 @@ class MainActivity : ComponentActivity() {
                                 val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: continue
                                 if (!change.pressed) {
+                                    val bottomBarTopY = if (bottomNavHeightPx > 0f) {
+                                        rootHeightPx - bottomNavHeightPx
+                                    } else {
+                                        0f
+                                    }
                                     if (!movedTooFar &&
                                         effectsController.fxAllowed &&
-                                        downPos.y < (rootHeightPx - bottomNavHeightPx)
+                                        bottomBarTopY > 0f &&
+                                        downPos.y < bottomBarTopY &&
+                                        change.position.y < bottomBarTopY
                                     ) {
                                         effectsController.onTap(change.position)
                                     }
@@ -318,18 +325,8 @@ class MainActivity : ComponentActivity() {
                                     selectedTab = selectedTab,
                                     semantics = semantics,
                                     onTabSelected = { idx ->
-                                        if (idx != selectedTab) {
-                                            if (isTouchFxAllowed(idx, resolvedAppTheme)) {
-                                                effectsController.onTabSwitch(
-                                                    tabIndex = idx,
-                                                    tabCount = tabs.size,
-                                                    widthPx = rootWidthPx,
-                                                    heightPx = rootHeightPx,
-                                                    bottomNavHeightPx = bottomNavHeightPx
-                                                )
-                                            } else {
-                                                effectsController.clearAll()
-                                            }
+                                        if (idx != selectedTab && !isTouchFxAllowed(idx, resolvedAppTheme)) {
+                                            effectsController.clearAll()
                                         }
                                         selectedTab = idx
                                     },
@@ -519,6 +516,8 @@ private fun GuardianTabContent(
                 onToggleAlarm = { id, en -> viewModel.toggleAlarm(id, en) },
                 onDeleteAlarm = { viewModel.deleteAlarm(it) },
                 onSetDebugFakeSleepMode = { viewModel.setDebugFakeSleepMode(it) },
+                onTestWatchVibration = { viewModel.testWatchVibration() },
+                onSendDebugCompanionSample = { viewModel.sendDebugFakeCompanionSample(it) },
                 onTriggerDebugAlarmNow = { viewModel.triggerDebugTestAlarm(it, 0L) },
                 onTriggerDebugAlarmIn10s = { viewModel.triggerDebugTestAlarm(it, 10_000L) },
                 onTriggerDebugWakeUpCheckNow = { viewModel.triggerDebugWakeUpCheckNow() },

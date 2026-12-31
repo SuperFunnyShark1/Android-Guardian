@@ -41,7 +41,7 @@
   - Enforces two alarm-specific challenges in Pitch-Black Obsidian (`#070708`) with a **5-minute resetting inactivity timer** (resets on every interaction; timeout restores full alarm volume & resets the active challenge step):
     1. **Flashing Grid (Simon Says)**: configurable `3×3` or `4×4` grid, `5–7` tiles, multi-round flow, fresh sequence regeneration on mistake.
     2. **Photo Verification (`MobileCLIP2-S2` plug-in)**: CameraX capture with centered square crop guide, EXIF rotation fix, front/back flip, flash, 12 pre-seeded challenge items, and a decoupled `PhotoChallengeVerifier` (`OnnxMobileClipPhotoVerifier` + `UnconfiguredMobileClipVerifier` with non-bypassable harder backup Simon Says when the ONNX model is not yet installed — see [docs/MOBILECLIP2_INTEGRATION.md](docs/MOBILECLIP2_INTEGRATION.md)).
-  - Optional **Galaxy Watch 7 Smart Wake** (`GalaxyWatchDetector` + Health Connect `READ_SLEEP`): defers waking during confirmed fresh Stage 3 deep sleep with 2-minute re-checks, 2-consecutive-read exit certainty, Golden `+10 min` deferral, and `45m / 60m` safety caps (immediately waking on schedule when Watch data is unavailable, missing permission, or >10 min stale).
+  - Optional **Galaxy Watch 7 Wear OS Companion (`:wear`) & Smart Wake** (`WearCompanionSleepProvider` + `GalaxyWatchDetector` + Health Connect `READ_SLEEP` fallback): synchronized wrist vibration alarms (`USAGE_ALARM`, escalating `DEFAULT` / strong `IMPORTANT`, optional single-use `Snooze 10m`, no Dismiss button) and live 90-minute pre-alarm deep-sleep proxy monitoring (`LiveSleepProxyEstimator`, batched `TYPE_ACCELEROMETER` + `TYPE_HEART_RATE`, optional Samsung Health Sensor SDK v1.4.1 plug-in) feeding `SmartWakeCoordinator` with 2-minute re-checks, 2-consecutive-read exit certainty, Golden `+10 min` deferral, and `45m / 60m` safety caps (immediately waking on schedule when Watch data is unavailable, off-body, missing permission, or >10 min stale). See [docs/GALAXY_WATCH7_COMPANION.md](docs/GALAXY_WATCH7_COMPANION.md).
   - Software power-off defense (`Lock Task Mode` omitting Global Actions when Device Owner is active + scoped Accessibility `AlarmPowerMenuGuard`) plus Direct Boot auto-relaunch recovery after hardware forced reboots.
   - **Morning Focus Lock (30 min post-wakeup)**: upon alarm dismissal, blocks Instagram & YouTube (plus bypass clients, domains, and Chrome URLs, overriding YouTube's 40m/6h budget and 1-video override) across Accessibility, `MediaSession`, DNS VPN, and Device Owner `setPackagesSuspended`.
   - Declared alarm permissions: `USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `USE_FULL_SCREEN_INTENT`, `WAKE_LOCK` (held strictly while actively ringing/challenged), `VIBRATE`, `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `CAMERA`, `BLUETOOTH_CONNECT`, and Health Connect `READ_SLEEP` / `READ_HEALTH_DATA_IN_BACKGROUND`.
@@ -72,7 +72,9 @@ flowchart TD
 ```text
 .
 ├── android/                        # Android Gradle app (Kotlin 2.1, Jetpack Compose, AGP 8.9.1)
-│   └── app/src/
+│   ├── app/src/                    # Phone app (:app)
+│   ├── wear-contract/              # Shared Data Layer paths, JSON payloads & LiveSleepProxyEstimator
+│   └── wear/                       # Lightweight Wear OS Galaxy Watch 7 companion (:wear)
 │       ├── main/
 │       │   ├── assets/             # rules.toml, tokenizer.json, challenges.json, manifests
 │       │   │                       # (audio/*.ogg, artworks/*.webp, models/*.onnx, mobileclip2/*.onnx gitignored)

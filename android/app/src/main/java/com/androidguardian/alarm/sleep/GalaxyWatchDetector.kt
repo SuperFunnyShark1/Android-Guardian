@@ -24,18 +24,32 @@ class GalaxyWatchDetector(private val context: Context) : WatchDetector {
     override fun checkWatchStatus(): WatchStatus {
         val btGranted = hasBluetoothPermission()
         val companionInstalled = COMPANION_PACKAGES.any { isPackageInstalled(it) }
+        val wearSnap = runCatching { WearCompanionStore(context).load() }.getOrDefault(WearCompanionSnapshot())
+        val nowMs = System.currentTimeMillis()
+        val sampleAgeMs = wearSnap.lastSample?.let { (nowMs - it.timestampEpochMs).coerceAtLeast(0L) }
+        val battery = wearSnap.lastStatus?.batteryPercent?.takeIf { it in 0..100 }
+        val sensorLabel = (wearSnap.lastSample?.source ?: wearSnap.lastStatus?.sensorSource)?.let { src ->
+            if (src.name == "SAMSUNG_SENSOR_SDK") "Samsung SDK" else "Standard"
+        }
+        val sampleState = wearSnap.lastSample?.state?.name
 
         if (!btGranted) {
             return WatchStatus(
-                detected = false,
-                watchName = null,
+                detected = wearSnap.companionReachable,
+                watchName = wearSnap.companionNodeName,
                 bluetoothPermissionGranted = false,
-                companionInstalled = companionInstalled,
-                detail = if (companionInstalled) {
-                    "Galaxy Watch companion installed; grant Nearby Devices permission to verify live BT pairing."
-                } else {
-                    "Nearby Devices (Bluetooth) permission not granted."
-                }
+                companionInstalled = companionInstalled || wearSnap.companionInstalled,
+                detail = when {
+                    wearSnap.companionReachable -> "Companion connected (${wearSnap.companionNodeName ?: "Watch 7"})"
+                    companionInstalled -> "Galaxy Watch companion installed; grant Nearby Devices permission to verify live BT pairing."
+                    else -> "Nearby Devices (Bluetooth) permission not granted."
+                },
+                companionAppInstalled = wearSnap.companionInstalled,
+                companionReachable = wearSnap.companionReachable,
+                companionBatteryPercent = battery,
+                companionSensorSource = sensorLabel,
+                companionLastSampleAgeMs = sampleAgeMs,
+                companionLastSampleState = sampleState
             )
         }
 
@@ -46,27 +60,40 @@ class GalaxyWatchDetector(private val context: Context) : WatchDetector {
             isGalaxyWatchName(name)
         }
 
-        return if (matched != null) {
-            val watchName = runCatching { matched.name }.getOrNull()?.takeIf { it.isNotBlank() }
+        return if (matched != null || wearSnap.companionReachable) {
+            val watchName = runCatching { matched?.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: wearSnap.companionNodeName
                 ?: "Galaxy Watch"
             WatchStatus(
                 detected = true,
                 watchName = watchName,
                 bluetoothPermissionGranted = true,
-                companionInstalled = companionInstalled,
-                detail = "Paired: $watchName"
+                companionInstalled = companionInstalled || wearSnap.companionInstalled,
+                detail = if (wearSnap.companionReachable) "Paired & Companion Reachable: $watchName" else "Paired: $watchName",
+                companionAppInstalled = wearSnap.companionInstalled,
+                companionReachable = wearSnap.companionReachable,
+                companionBatteryPercent = battery,
+                companionSensorSource = sensorLabel,
+                companionLastSampleAgeMs = sampleAgeMs,
+                companionLastSampleState = sampleState
             )
         } else {
             WatchStatus(
                 detected = false,
-                watchName = null,
+                watchName = wearSnap.companionNodeName,
                 bluetoothPermissionGranted = true,
-                companionInstalled = companionInstalled,
-                detail = if (companionInstalled) {
+                companionInstalled = companionInstalled || wearSnap.companionInstalled,
+                detail = if (companionInstalled || wearSnap.companionInstalled) {
                     "Watch plugin installed, but no paired Galaxy Watch found in Bluetooth devices."
                 } else {
                     "No paired Galaxy Watch 7 detected via Bluetooth."
-                }
+                },
+                companionAppInstalled = wearSnap.companionInstalled,
+                companionReachable = wearSnap.companionReachable,
+                companionBatteryPercent = battery,
+                companionSensorSource = sensorLabel,
+                companionLastSampleAgeMs = sampleAgeMs,
+                companionLastSampleState = sampleState
             )
         }
     }

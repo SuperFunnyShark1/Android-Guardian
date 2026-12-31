@@ -12,11 +12,15 @@ import com.androidguardian.alarm.data.MorningFocusLockManager
 import com.androidguardian.alarm.model.AlarmRuntimePhase
 import com.androidguardian.alarm.model.AlarmType
 import com.androidguardian.alarm.service.AlarmRingingService
+import com.androidguardian.alarm.sleep.CompositeSleepStageProvider
 import com.androidguardian.alarm.sleep.DebugFakeSleepStageProvider
 import com.androidguardian.alarm.sleep.GalaxyWatchDetector
 import com.androidguardian.alarm.sleep.HealthConnectSleepStageProvider
 import com.androidguardian.alarm.sleep.SmartWakeCoordinator
 import com.androidguardian.alarm.sleep.SmartWakeDecision
+import com.androidguardian.alarm.sleep.WearCompanionClient
+import com.androidguardian.alarm.sleep.WearCompanionSleepProvider
+import com.androidguardian.wear.contract.WearProtocol
 import com.androidguardian.data.GuardianRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +50,7 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                     ACTION_PRE_ALARM_REMINDER -> handlePreAlarmReminder(appCtx, intent)
                     ACTION_MORNING_LOCK_EXPIRED -> handleMorningLockExpired(appCtx)
                     ACTION_WAKEUP_CHECK_FIRE -> handleWakeUpCheckFire(appCtx, intent)
+                    ACTION_WATCH_SLEEP_ARM -> handleWatchSleepArm(appCtx, intent)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Error handling $action", t)
@@ -101,11 +106,13 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
             it.alarmId == alarmId && it.isActive()
         }
 
-        // Before user unlocks after a reboot, Health Connect CE data isn't unlocked, so
-        // HealthConnectSleepStageProvider cleanly yields unavailable -> SmartWakeCoordinator wakes on schedule.
+        // Prefer live Galaxy Watch 7 Wear companion samples when fresh (<10m);
+        // fall back transparently to Health Connect (which degrades cleanly if CE is locked).
         val watchDetector = GalaxyWatchDetector(context)
+        val companionProvider = WearCompanionSleepProvider(context)
         val hcProvider = HealthConnectSleepStageProvider(context, watchDetector)
-        val sleepProvider = DebugFakeSleepStageProvider(hcProvider, store)
+        val compositeProvider = CompositeSleepStageProvider(companionProvider, hcProvider)
+        val sleepProvider = DebugFakeSleepStageProvider(compositeProvider, store)
         val reading = sleepProvider.readLatestSleepStage(nowMs)
 
         val resolvedItems = currentRt?.resolvedPhotoItemKeys?.takeIf { it.isNotEmpty() }
@@ -226,6 +233,23 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
         AlarmRingingService.startWakeUpCheck(context, alarmId, alarmLabel)
     }
 
+    private suspend fun handleWatchSleepArm(context: Context, intent: Intent) {
+        val alarmId = intent.getStringExtra(EXTRA_ALARM_ID) ?: return
+        val triggerMs = intent.getLongExtra(EXTRA_SCHEDULED_TRIGGER_MS, 0L)
+        if (triggerMs <= System.currentTimeMillis()) return
+        val store = DirectBootAlarmStore(context)
+        val alarm = store.load().alarms.firstOrNull { it.id == alarmId } ?: return
+        if (!alarm.enabled || !alarm.watchSleepCheckEnabled) return
+        val instanceId = "${alarm.id}:$triggerMs"
+        val sent = WearCompanionClient.sendSleepArmIfCompanionReachable(
+            context = context,
+            alarmInstanceId = instanceId,
+            alarmTriggerEpochMs = triggerMs,
+            windowMinutes = WearProtocol.DEFAULT_SLEEP_WINDOW_MINUTES
+        )
+        Log.i(TAG, "Watch 7 pre-alarm sleep arm for $instanceId: sent=$sent")
+    }
+
     companion object {
         private const val TAG = "AlarmTriggerReceiver"
         const val ACTION_ALARM_FIRE = "com.androidguardian.alarm.ACTION_ALARM_FIRE"
@@ -233,6 +257,7 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
         const val ACTION_PRE_ALARM_REMINDER = "com.androidguardian.alarm.ACTION_PRE_ALARM_REMINDER"
         const val ACTION_MORNING_LOCK_EXPIRED = "com.androidguardian.alarm.ACTION_MORNING_LOCK_EXPIRED"
         const val ACTION_WAKEUP_CHECK_FIRE = "com.androidguardian.alarm.ACTION_WAKEUP_CHECK_FIRE"
+        const val ACTION_WATCH_SLEEP_ARM = "com.androidguardian.alarm.ACTION_WATCH_SLEEP_ARM"
 
         const val EXTRA_ALARM_ID = "extra_alarm_id"
         const val EXTRA_SCHEDULED_TRIGGER_MS = "extra_scheduled_trigger_ms"

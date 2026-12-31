@@ -19,10 +19,11 @@ captures/
 .cxx/
 android/app/src/main/jniLibs/
 
-# ML models, SQLite caches, large synced audio packs
+# ML models, SQLite caches, large synced audio packs, proprietary Watch SDK AARs
 *.onnx
 *.sqlite*
 *.db
+android/wear/libs/*.aar
 android/app/src/main/assets/audio/
 android/app/src/main/assets/models/
 android/app/src/main/assets/mobileclip2/*.onnx

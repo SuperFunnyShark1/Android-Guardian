@@ -22,6 +22,9 @@ import com.androidguardian.alarm.model.SimonSaysConfig
 import com.androidguardian.alarm.scheduler.AlarmNotificationHelper
 import com.androidguardian.alarm.scheduler.AlarmScheduler
 import com.androidguardian.alarm.sleep.WatchStatus
+import com.androidguardian.alarm.sleep.WearCompanionClient
+import com.androidguardian.alarm.sleep.WearCompanionStore
+import com.androidguardian.wear.contract.WearSleepProxyState
 import com.androidguardian.challenge.ExternalProof
 import com.androidguardian.challenge.HmacStubExternalProofVerifier
 import com.androidguardian.challenge.ProofVerificationResult
@@ -299,6 +302,32 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 _alarmReadiness.value = _alarmReadiness.value.copy(healthConnectSleepGranted = sleepGranted)
             }
         }
+        viewModelScope.launch {
+            WearCompanionClient.queryCompanionCapability(app)
+            val refreshedWatch = repository.watchDetector.checkWatchStatus()
+            _alarmReadiness.value = _alarmReadiness.value.copy(watchStatus = refreshedWatch)
+        }
+    }
+
+    fun testWatchVibration() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val sent = WearCompanionClient.sendTestVibration(app)
+            _bannerMessage.value = if (sent) {
+                "Sent 4s test vibration pulse to Galaxy Watch 7."
+            } else {
+                "Galaxy Watch 7 companion not reachable (check BT & companion install)."
+            }
+            refreshAlarmReadiness()
+        }
+    }
+
+    fun sendDebugFakeCompanionSample(state: WearSleepProxyState) {
+        if (!BuildConfig.DEBUG) return
+        val app = getApplication<Application>()
+        WearCompanionStore(app).recordDebugFakeSample(state, nowEpochMs())
+        _bannerMessage.value = "Injected Watch companion sample: ${state.name}"
+        refreshAlarmReadiness()
     }
 
     fun saveAlarm(alarm: GuardianAlarm): Boolean {

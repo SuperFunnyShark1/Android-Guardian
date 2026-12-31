@@ -38,6 +38,7 @@ import com.androidguardian.alarm.model.PendingWakeUpCheck
 import com.androidguardian.alarm.model.SimonSaysConfig
 import com.androidguardian.alarm.scheduler.AlarmNotificationHelper
 import com.androidguardian.alarm.scheduler.AlarmScheduler
+import com.androidguardian.alarm.sleep.WearCompanionClient
 import com.androidguardian.alarm.ui.AlarmRingingActivity
 import com.androidguardian.data.GuardianRepository
 import kotlinx.coroutines.CoroutineScope
@@ -203,6 +204,13 @@ class AlarmRingingService : Service() {
         } else {
             startMainAlarmAudioAndEscalation(profile)
             inactivityTimer.reset(nowMs, nowElapsed, bootCount)
+            WearCompanionClient.sendAlarmStartAsync(
+                context = applicationContext,
+                alarmInstanceId = activeRt.alarmInstanceId,
+                alarmType = activeRt.alarmType,
+                startedAtEpochMs = nowMs,
+                label = activeRt.alarmLabel
+            )
         }
         startWatchdogLoop()
         launchRingingActivity(activeRt.alarmId, activeRt.alarmInstanceId)
@@ -232,6 +240,10 @@ class AlarmRingingService : Service() {
         if (updated.activeRuntime != null) {
             // Completely stop alarm sound & vibration once the user accepts the challenge
             stopAlarmAudioAndVibrationOnly()
+            WearCompanionClient.sendAlarmStopAsync(
+                context = applicationContext,
+                alarmInstanceId = updated.activeRuntime.alarmInstanceId
+            )
             startWatchdogLoop()
             notifyStateChanged()
         }
@@ -411,6 +423,11 @@ class AlarmRingingService : Service() {
         mirrorIfUnlocked()
 
         stopAudioAndWakeLock()
+        WearCompanionClient.sendAlarmSnoozeAsync(
+            context = applicationContext,
+            alarmInstanceId = snoozedRt.alarmInstanceId,
+            snoozeUntilEpochMs = snoozeUntilEpochMs
+        )
         AlarmNotificationHelper.cancelAlarmStatusNotifications(this)
         AlarmNotificationHelper.postSnoozedNotification(
             context = this,
@@ -501,6 +518,14 @@ class AlarmRingingService : Service() {
         }
 
         stopAudioAndWakeLock()
+        WearCompanionClient.sendAlarmStopAsync(
+            context = applicationContext,
+            alarmInstanceId = rt?.alarmInstanceId.orEmpty()
+        )
+        WearCompanionClient.sendSleepDisarmAsync(
+            context = applicationContext,
+            alarmInstanceId = rt?.alarmInstanceId.orEmpty()
+        )
         AlarmNotificationHelper.cancelAlarmStatusNotifications(this)
         AlarmNotificationHelper.postMorningFocusNotification(this, morningLock.activeUntilEpochMs)
         AlarmScheduler.rescheduleAll(this, store, nowMs)
@@ -608,6 +633,8 @@ class AlarmRingingService : Service() {
             cur.copy(activeRuntime = null, pendingWakeUpCheck = null)
         }
         stopAudioAndWakeLock()
+        WearCompanionClient.sendAlarmStopAsync(applicationContext, "")
+        WearCompanionClient.sendSleepDisarmAsync(applicationContext, "")
         AlarmNotificationHelper.cancelAlarmStatusNotifications(this)
         AlarmScheduler.rescheduleAll(this, store, nowMs)
         if (isUserUnlocked()) {
@@ -645,6 +672,13 @@ class AlarmRingingService : Service() {
         store.mutate { cur -> cur.copy(activeRuntime = escalated) }
         inactivityTimer.reset(nowMs, nowElapsed, bootCount)
         startMainAlarmAudioAndEscalation(AlarmAudioProfile(escalateVolume = true, vibrate = true))
+        WearCompanionClient.sendAlarmStartAsync(
+            context = applicationContext,
+            alarmInstanceId = escalated.alarmInstanceId,
+            alarmType = escalated.alarmType,
+            startedAtEpochMs = nowMs,
+            label = escalated.alarmLabel
+        )
         sendBroadcast(Intent(BROADCAST_CHALLENGE_TIMED_OUT).setPackage(packageName))
         notifyStateChanged()
         launchRingingActivity(escalated.alarmId, escalated.alarmInstanceId)
@@ -656,6 +690,8 @@ class AlarmRingingService : Service() {
             cur.copy(activeRuntime = null, pendingWakeUpCheck = null, debugFakeSleepCalls = 0)
         }
         stopAudioAndWakeLock()
+        WearCompanionClient.sendAlarmStopAsync(applicationContext, "")
+        WearCompanionClient.sendSleepDisarmAsync(applicationContext, "")
         AlarmNotificationHelper.cancelAlarmStatusNotifications(this)
         AlarmScheduler.rescheduleAll(this, store, System.currentTimeMillis())
         if (isUserUnlocked()) {
@@ -703,6 +739,13 @@ class AlarmRingingService : Service() {
                     val profile = snap.alarms.firstOrNull { it.id == rt.alarmId }?.audioProfile
                         ?: AlarmAudioProfile()
                     startMainAlarmAudioAndEscalation(profile)
+                    WearCompanionClient.sendAlarmStartAsync(
+                        context = applicationContext,
+                        alarmInstanceId = rt.alarmInstanceId,
+                        alarmType = rt.alarmType,
+                        startedAtEpochMs = nowMs,
+                        label = rt.alarmLabel
+                    )
                     sendBroadcast(Intent(BROADCAST_CHALLENGE_TIMED_OUT).setPackage(packageName))
                     notifyStateChanged()
                     launchRingingActivity(rt.alarmId, rt.alarmInstanceId)
