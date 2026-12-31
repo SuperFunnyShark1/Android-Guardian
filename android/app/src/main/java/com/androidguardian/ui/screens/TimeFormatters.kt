@@ -3,6 +3,7 @@ package com.androidguardian.ui.screens
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal fun formatMmSs(totalSecs: Long): String {
     val safe = totalSecs.coerceAtLeast(0L)
@@ -33,3 +34,37 @@ internal fun formatTimeOfDay(epochSec: Long): String {
         TIME_OF_DAY_FORMATTER.format(Instant.ofEpochSecond(epochSec))
     }.getOrDefault("--:--:--")
 }
+
+private val ALARMY_DAY_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.ENGLISH)
+
+internal fun formatAlarmyCountdown(nextTriggerEpochMs: Long, nowEpochMs: Long): String {
+    val diffMs = (nextTriggerEpochMs - nowEpochMs).coerceAtLeast(0L)
+    val totalMins = diffMs / 60_000L
+    if (totalMins < 1L) return "Ring in less than 1 min"
+    val days = totalMins / (24L * 60L)
+    val remAfterDays = totalMins % (24L * 60L)
+    val hrs = remAfterDays / 60L
+    val mins = remAfterDays % 60L
+    return when {
+        days > 0L && hrs > 0L -> "Ring in $days d $hrs hr"
+        days > 0L -> "Ring in $days d"
+        hrs > 0L && mins > 0L -> "Ring in $hrs hr $mins min"
+        hrs > 0L -> "Ring in $hrs hr"
+        else -> "Ring in $mins min"
+    }
+}
+
+internal fun formatAlarmyDayContext(
+    triggerEpochMs: Long,
+    nowEpochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault()
+): String = runCatching {
+    val nowDate = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId).toLocalDate()
+    val trigDate = Instant.ofEpochMilli(triggerEpochMs).atZone(zoneId).toLocalDate()
+    when {
+        trigDate == nowDate -> "Today"
+        trigDate == nowDate.plusDays(1) -> "Tomorrow"
+        else -> ALARMY_DAY_FMT.format(trigDate)
+    }
+}.getOrDefault("Scheduled")

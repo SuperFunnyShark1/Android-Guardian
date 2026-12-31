@@ -29,8 +29,8 @@ pub const DEFAULT_RECENT_HISTORY_SIZE: usize = 75;
 pub const DEFAULT_SHORT_WORD_THRESHOLD: usize = 22;
 pub const DEFAULT_MIN_PAUSE_TOTAL_WORDS: usize = 100;
 pub const DEFAULT_PAUSE_MIN_QUOTES: usize = 4;
-pub const DEFAULT_PAUSE_BUMP_QUOTES: usize = 5;
-pub const DEFAULT_UNINSTALL_QUOTES: usize = 7;
+pub const DEFAULT_PAUSE_BUMP_QUOTES: usize = 4;
+pub const DEFAULT_UNINSTALL_QUOTES: usize = 6;
 
 /// Embedded JSON text metadata only (NO audio binaries are ever embedded).
 pub const EMBEDDED_QUOTE_BANK_JSON: &str = include_str!("../tests/fixtures/challenges.json");
@@ -872,10 +872,8 @@ pub fn base_quote_count(bank: &QuoteBank, action: ChallengeActionKind) -> usize 
 /// Guarantees:
 /// - First quote is ALWAYS `policy.first_quote_category` (`Bible`).
 /// - Subsequent quotes are distinct and rotate categories while avoiding recent history.
-/// - For `Pause`: if any of the 4 drawn quotes is short (`< short_word_threshold`
-///   words or `length_tier == Short`) OR total words across the 4 `< min_pause_total_words`,
-///   automatically bumps the session from 4 quotes to 5 quotes!
-/// - For `Uninstall`: draws 7 distinct quotes.
+/// - For `Pause`: draws 4 distinct quotes (never bumps to 5).
+/// - For `Uninstall`: draws 6 distinct quotes.
 pub fn select_session_quotes<'a>(
     bank: &'a QuoteBank,
     action: ChallengeActionKind,
@@ -1818,10 +1816,10 @@ mod tests {
             let (qs, _) =
                 select_session_quotes_seeded(&bank, ChallengeActionKind::Uninstall, &history, seed)
                     .unwrap();
-            assert_eq!(qs.len(), 7);
+            assert_eq!(qs.len(), 6);
             assert_eq!(qs[0].category, QuoteCategory::Bible);
             let unique: HashSet<_> = qs.iter().map(|q| q.id.as_str()).collect();
-            assert_eq!(unique.len(), 7);
+            assert_eq!(unique.len(), 6);
             for win in qs.windows(2) {
                 assert_ne!(win[0].category, win[1].category);
             }
@@ -1829,30 +1827,18 @@ mod tests {
     }
 
     #[test]
-    fn pause_bumps_from_four_to_five_when_short_or_under_100_words() {
+    fn pause_always_selects_four_quotes_without_bumping_to_five() {
         let bank = QuoteBank::embedded();
         let history = RecentQuoteHistory::default();
-        let mut saw_four = false;
-        let mut saw_five = false;
 
         for seed in 1..=120 {
             let (qs, bumped) =
                 select_session_quotes_seeded(&bank, ChallengeActionKind::Pause, &history, seed)
                     .unwrap();
             assert_eq!(qs[0].category, QuoteCategory::Bible);
-            let first_four_words: usize = qs[..4].iter().map(|q| q.word_count).sum();
-            let first_four_short = qs[..4].iter().any(|q| q.is_short(&bank.policy));
-            if first_four_short || first_four_words < bank.policy.min_pause_total_words {
-                assert!(bumped, "seed {seed}: expected bump (short={first_four_short}, words={first_four_words})");
-                assert_eq!(qs.len(), 5);
-                saw_five = true;
-            } else {
-                assert!(!bumped);
-                assert_eq!(qs.len(), 4);
-                saw_four = true;
-            }
+            assert!(!bumped, "seed {seed}: pause must not bump past 4 quotes");
+            assert_eq!(qs.len(), 4, "seed {seed}: pause must select exactly 4 quotes");
         }
-        assert!(saw_four && saw_five, "expected both 4-quote and 5-quote pause sessions");
     }
 
     #[test]
@@ -2209,27 +2195,18 @@ mod tests {
     }
 
     #[test]
-    fn pause_five_quotes_mic_skip_adds_only_one_quote_making_six_total() {
+    fn pause_four_quotes_mic_skip_adds_only_one_quote_making_five_total() {
         let mut mgr = QuoteChallengeManager::embedded(
             RecentQuoteHistory::default(),
             AudioManifest::default(),
         );
         let key = [9u8; 32];
 
-        // Find a seeded Pause session that bumps to 5 quotes under the short-quote rule.
-        let mut view = None;
-        for seed in 1..=200 {
-            let v = mgr
-                .start_session_seeded_at(ProtectedAction::Pause { minutes: 15 }, seed, 2000)
-                .unwrap();
-            if v.total_quotes == 5 {
-                view = Some(v);
-                break;
-            }
-        }
-        let mut view = view.expect("expected a 5-quote pause session");
+        let mut view = mgr
+            .start_session_seeded_at(ProtectedAction::Pause { minutes: 15 }, 1, 2000)
+            .unwrap();
         let sid = view.session_id.clone();
-        assert_eq!(view.total_quotes, 5);
+        assert_eq!(view.total_quotes, 4);
         assert_eq!(view.segment_cooldown_seconds, 0);
         assert_eq!(view.mic_skip_mode, MicSkipExtraQuoteMode::OncePerSession);
 
@@ -2253,8 +2230,8 @@ mod tests {
             match mgr.advance_at(&sid, submission, &key, now).unwrap() {
                 AdvanceOutcome::InProgress(next) => {
                     assert!(
-                        next.total_quotes <= 6,
-                        "once_per_session mic skip must cap 5 quotes at 6, got {}",
+                        next.total_quotes <= 5,
+                        "once_per_session mic skip must cap 4 quotes at 5, got {}",
                         next.total_quotes
                     );
                     view = next;
@@ -2269,6 +2246,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(completed_ids.len(), 6, "expected 5 quotes + 1 mic-skip penalty = 6 total");
+        assert_eq!(completed_ids.len(), 5, "expected 4 quotes + 1 mic-skip penalty = 5 total");
     }
 }

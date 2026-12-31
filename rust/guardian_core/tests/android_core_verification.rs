@@ -77,9 +77,9 @@ fn android_core_quote_bank_v2_policy_contract() {
     let session = mgr
         .start_session_at(ProtectedAction::Pause { minutes: 15 }, 1_000)
         .expect("pause session should start");
-    assert!(
-        session.total_quotes >= 4 && session.total_quotes <= 5,
-        "pause must require 4 or 5 quotes"
+    assert_eq!(
+        session.total_quotes, 4,
+        "pause must require exactly 4 quotes"
     );
     assert_eq!(
         session.current_quote.category,

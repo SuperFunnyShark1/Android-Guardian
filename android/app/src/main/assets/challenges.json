@@ -3,10 +3,10 @@
   "policy": {
     "first_quote_category": "bible",
     "pause_min_quotes": 4,
-    "pause_short_bump_quotes": 5,
+    "pause_short_bump_quotes": 4,
     "short_word_threshold": 22,
     "min_pause_total_words": 100,
-    "uninstall_quotes": 7,
+    "uninstall_quotes": 6,
     "action_quote_counts": {
       "remove_domain": 5,
       "remove_keyword": 1,
@@ -14,7 +14,7 @@
       "disable_youtube_guard": 2,
       "quit_tray": 1,
       "pause": 4,
-      "uninstall": 7
+      "uninstall": 6
     },
     "recent_history_size": 75,
     "segment_cooldown_seconds": 0,

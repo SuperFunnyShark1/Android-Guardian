@@ -3,6 +3,7 @@ package com.androidguardian.data
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.PowerManager
 import android.os.SystemClock
@@ -601,6 +602,38 @@ class GuardianRepository private constructor(private val appContext: Context) {
         val packages = synchronized(stateLock) { _state.value.blockedPackages } +
             _youtubeBypassScan.value.autoBlockedPackages
         val released = deviceOwnerManager.releaseDeviceOwnerAfterChallenge(packages)
+        refreshDeviceOwnerStatus()
+        return released
+    }
+
+    /**
+     * Disarms protection cleanly in both debug and release builds once the user completes the
+     * authorized Uninstall challenge (3 photos + 6 quotes, or 9 if photos skipped).
+     */
+    fun prepareAuthorizedUninstallAfterChallenge(): Boolean {
+        val packages = synchronized(stateLock) { _state.value.blockedPackages } +
+            _youtubeBypassScan.value.autoBlockedPackages +
+            MorningFocusLockManager.MORNING_LOCK_PACKAGES
+        runCatching { appContext.stopService(Intent(appContext, AlarmRingingService::class.java)) }
+        AlarmScheduler.cancelAllAlarms(appContext)
+        val clearedSnap = directBootAlarmStore.mutate { cur ->
+            cur.copy(activeRuntime = null, morningFocusLock = null, pendingWakeUpCheck = null)
+        }
+        _alarmSnapshot.value = clearedSnap
+        AlarmNotificationHelper.cancelAlarmStatusNotifications(appContext)
+        AlarmNotificationHelper.cancelMorningFocusNotification(appContext)
+        GuardianDnsVpnService.stopIfRunning(appContext)
+        _vpnActive.value = false
+        val released = deviceOwnerManager.releaseAllAfterAuthorizedChallenge(packages)
+        mutateState {
+            it.copy(
+                setupCompleted = false,
+                productionLockdownDebugging = false,
+                productionLockdownFactoryReset = false,
+                postWakeupBlockUntilEpochMs = null,
+                alarmStateMirrorJson = null
+            )
+        }
         refreshDeviceOwnerStatus()
         return released
     }

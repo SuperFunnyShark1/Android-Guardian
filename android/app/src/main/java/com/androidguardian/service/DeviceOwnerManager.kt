@@ -454,10 +454,10 @@ class DeviceOwnerManager(private val context: Context) {
         }
 
     /**
-     * Development-only helper for fast uninstall: clears Device Owner if active OR
-     * removes non-owner Device Admin so Android's uninstall dialog proceeds immediately.
+     * Releases Device Owner and/or removes non-owner Device Admin after passing the
+     * authorized Uninstall challenge so Android's uninstall dialog proceeds cleanly.
      */
-    fun releaseAllForFastDevUninstall(blockedPackages: List<String>): Boolean =
+    fun releaseAllAfterAuthorizedChallenge(blockedPackages: List<String>): Boolean =
         synchronized(enforcementLock) {
             val manager = dpm ?: return@synchronized true
             if (isDeviceOwner()) {
@@ -465,10 +465,17 @@ class DeviceOwnerManager(private val context: Context) {
             }
             if (isAdminActive()) {
                 runCatching { manager.removeActiveAdmin(adminComponent) }
-                    .onFailure { Log.w(TAG, "removeActiveAdmin failed during fast dev uninstall", it) }
+                    .onFailure { Log.w(TAG, "removeActiveAdmin failed during authorized uninstall", it) }
             }
             !isDeviceOwner() && !isAdminActive()
         }
+
+    /**
+     * Development-only helper for fast uninstall: clears Device Owner if active OR
+     * removes non-owner Device Admin so Android's uninstall dialog proceeds immediately.
+     */
+    fun releaseAllForFastDevUninstall(blockedPackages: List<String>): Boolean =
+        releaseAllAfterAuthorizedChallenge(blockedPackages)
 
     fun enterAlarmLockTask(activity: Activity, setupCompleted: Boolean): Boolean {
         val manager = dpm ?: return false

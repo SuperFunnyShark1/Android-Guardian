@@ -72,6 +72,7 @@ fun OnboardingScreen(
     onActivateTamperGuard: () -> Unit = {},
     onSetProductionLockdownDebugging: (Boolean) -> Unit = {},
     onSetProductionLockdownFactoryReset: (Boolean) -> Unit = {},
+    onRequestUninstall: () -> Unit = {},
     onRequestReleaseDeviceOwner: () -> Unit = {},
     onPrepareFastDevUninstall: () -> Boolean = { false }
 ) {
@@ -540,6 +541,33 @@ fun OnboardingScreen(
                     label = "Debug Recovery Only (requires android:testOnly=true)",
                     command = "adb shell dpm remove-active-admin com.androidguardian/.service.GuardianDeviceAdminReceiver"
                 )
+            }
+        }
+
+        // Permanent Default Uninstall Card (visible in both debug and release builds, directly above Fast Uninstall)
+        Card(
+            colors = guardianCardColors(),
+            border = cardBorder,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Uninstall Android Guardian",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = semantics.danger
+                )
+                Text(
+                    "Default uninstall flow. Requires completing 3 photos first (swappable within the 7 allowed objects) + 6 quotes (or 9 quotes if all 3 photos are skipped). Once completed, Device Owner / Device Admin, VPN, and Tamper Guard are cleanly disarmed and Android's uninstall dialog opens automatically.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onRequestUninstall,
+                    colors = ButtonDefaults.buttonColors(containerColor = semantics.danger),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Uninstall Android Guardian")
+                }
             }
         }
 

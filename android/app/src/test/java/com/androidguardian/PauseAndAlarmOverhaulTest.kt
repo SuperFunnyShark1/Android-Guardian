@@ -19,12 +19,15 @@ import com.androidguardian.data.GuardianStateStore
 import com.androidguardian.data.PrivateDnsFilterMode
 import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.InstagramContentBlocker
-import com.androidguardian.ui.PausePhotoChallengeState
+import com.androidguardian.ui.PhotoFirstChallengeState
+import com.androidguardian.ui.screens.formatAlarmyCountdown
+import com.androidguardian.ui.screens.formatAlarmyDayContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneId
 import kotlin.random.Random
 
 class PauseAndAlarmOverhaulTest {
@@ -91,7 +94,16 @@ class PauseAndAlarmOverhaulTest {
     @Test
     fun pausePhotoStateComputesExactQuoteSkipPenaltyCounts() {
         val slots = listOf("bible", "cross", "kettlebell")
-        val s0 = PausePhotoChallengeState(minutes = 15, itemKeys = slots, verifiedIndices = emptySet(), currentIndex = 0)
+        val s0 = PhotoFirstChallengeState(
+            actionKind = "pause",
+            targetValue = "15",
+            baseQuoteCount = 4,
+            itemKeys = slots,
+            verifiedIndices = emptySet(),
+            currentIndex = 0
+        )
+        assertFalse(s0.isUninstall)
+        assertEquals(15, s0.pauseMinutes)
         assertEquals(3, s0.remainingCount)
         assertEquals(7, s0.nextQuotesIfSkipped)
 
@@ -106,6 +118,65 @@ class PauseAndAlarmOverhaulTest {
         val s3 = s2.copy(verifiedIndices = setOf(0, 1, 2))
         assertEquals(0, s3.remainingCount)
         assertEquals(4, s3.nextQuotesIfSkipped)
+    }
+
+    @Test
+    fun uninstallPhotoStateComputesExactSixPlusSkipPenaltyCounts() {
+        val slots = PhotoChallengeCatalog.pickRandomPauseItems(3, Random(7))
+        assertEquals(3, slots.size)
+        assertTrue(slots.all { it in PhotoChallengeCatalog.PAUSE_POOL_KEYS })
+
+        val u0 = PhotoFirstChallengeState(
+            actionKind = "uninstall",
+            targetValue = "launch_uninstaller",
+            actionLabel = "Uninstall Android Guardian",
+            baseQuoteCount = 6,
+            itemKeys = slots,
+            verifiedIndices = emptySet(),
+            currentIndex = 0
+        )
+        assertTrue(u0.isUninstall)
+        assertEquals(3, u0.remainingCount)
+        assertEquals(9, u0.nextQuotesIfSkipped)
+
+        val u1 = u0.copy(verifiedIndices = setOf(0), currentIndex = 1)
+        assertEquals(2, u1.remainingCount)
+        assertEquals(8, u1.nextQuotesIfSkipped)
+
+        val u2 = u1.copy(verifiedIndices = setOf(0, 1), currentIndex = 2)
+        assertEquals(1, u2.remainingCount)
+        assertEquals(7, u2.nextQuotesIfSkipped)
+
+        val u3 = u2.copy(verifiedIndices = setOf(0, 1, 2))
+        assertEquals(0, u3.remainingCount)
+        assertEquals(6, u3.nextQuotesIfSkipped)
+
+        // Swapping unverified slot on uninstall follows identical 7-item pool rules
+        val replacement = PhotoChallengeCatalog.PAUSE_POOL_KEYS.first { it !in slots }
+        val swapped = PhotoChallengeCatalog.swapOrReplaceSlot(
+            currentSlots = u1.itemKeys,
+            verifiedIndices = u1.verifiedIndices,
+            slotIndex = 1,
+            newItemKey = replacement,
+            allowedPool = PhotoChallengeCatalog.PAUSE_POOL_KEYS
+        )
+        assertEquals(replacement, swapped[1])
+        assertEquals(3, swapped.toSet().size)
+    }
+
+    @Test
+    fun alarmyCountdownFormatterHandlesMinutesHoursDays() {
+        val base = 1_700_000_000_000L
+        assertEquals("Ring in less than 1 min", formatAlarmyCountdown(base + 30_000L, base))
+        assertEquals("Ring in 42 min", formatAlarmyCountdown(base + 42L * 60_000L, base))
+        assertEquals("Ring in 1 hr", formatAlarmyCountdown(base + 60L * 60_000L, base))
+        assertEquals("Ring in 7 hr 25 min", formatAlarmyCountdown(base + (7L * 60L + 25L) * 60_000L, base))
+        assertEquals("Ring in 1 d", formatAlarmyCountdown(base + 24L * 3_600_000L, base))
+        assertEquals("Ring in 2 d 4 hr", formatAlarmyCountdown(base + (2L * 24L + 4L) * 3_600_000L, base))
+
+        val utcMidnight = 1_700_006_400_000L // 2023-11-15T00:00:00Z
+        assertEquals("Today", formatAlarmyDayContext(utcMidnight + 3_600_000L, utcMidnight, ZoneId.of("UTC")))
+        assertEquals("Tomorrow", formatAlarmyDayContext(utcMidnight + 25L * 3_600_000L, utcMidnight, ZoneId.of("UTC")))
     }
 
     @Test

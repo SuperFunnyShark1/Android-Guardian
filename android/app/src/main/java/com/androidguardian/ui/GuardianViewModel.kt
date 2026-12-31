@@ -108,15 +108,19 @@ data class ActiveChallengeState(
     val expiresAtEpochSec: Long
 )
 
-data class PausePhotoChallengeState(
-    val minutes: Int = 15,
+data class PhotoFirstChallengeState(
+    val actionKind: String = "pause",
+    val targetValue: String = "15",
     val actionLabel: String = "Pause YouTube & Reels (15 min)",
+    val baseQuoteCount: Int = 4,
     val itemKeys: List<String>,
     val verifiedIndices: Set<Int> = emptySet(),
     val currentIndex: Int = 0
 ) {
     val remainingCount: Int get() = (itemKeys.size - verifiedIndices.size).coerceAtLeast(0)
-    val nextQuotesIfSkipped: Int get() = 4 + remainingCount
+    val nextQuotesIfSkipped: Int get() = baseQuoteCount + remainingCount
+    val isUninstall: Boolean get() = actionKind == "uninstall"
+    val pauseMinutes: Int get() = targetValue.toIntOrNull() ?: 15
 }
 
 data class AlarmReadinessStatus(
@@ -218,8 +222,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     private val _challenge = MutableStateFlow<ActiveChallengeState?>(null)
     val challenge: StateFlow<ActiveChallengeState?> = _challenge.asStateFlow()
 
-    private val _pausePhotoChallenge = MutableStateFlow<PausePhotoChallengeState?>(null)
-    val pausePhotoChallenge: StateFlow<PausePhotoChallengeState?> = _pausePhotoChallenge.asStateFlow()
+    private val _photoFirstChallenge = MutableStateFlow<PhotoFirstChallengeState?>(null)
+    val photoFirstChallenge: StateFlow<PhotoFirstChallengeState?> = _photoFirstChallenge.asStateFlow()
+
+    private val _launchSystemUninstall = MutableStateFlow(false)
+    val launchSystemUninstall: StateFlow<Boolean> = _launchSystemUninstall.asStateFlow()
+
+    fun consumeLaunchSystemUninstall() {
+        _launchSystemUninstall.value = false
+    }
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
@@ -776,14 +787,14 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun pausePhotoVerifierStatus(): VerifierStatus = repository.alarmPhotoVerifier.status()
+    fun photoVerifierStatus(): VerifierStatus = repository.alarmPhotoVerifier.status()
 
-    fun pausePhotoVerifierDetail(): String = repository.alarmPhotoVerifier.statusDetail()
+    fun photoVerifierDetail(): String = repository.alarmPhotoVerifier.statusDetail()
 
-    suspend fun verifyPausePhoto(bitmap: Bitmap, itemKey: String): PhotoVerificationResult =
+    suspend fun verifyChallengePhoto(bitmap: Bitmap, itemKey: String): PhotoVerificationResult =
         repository.alarmPhotoVerifier.verify(bitmap, itemKey, ThresholdProfile.BALANCED)
 
-    fun unloadPausePhotoVerifier() {
+    fun unloadPhotoChallengeVerifier() {
         repository.alarmPhotoVerifier.unload()
     }
 
@@ -803,14 +814,29 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             challengeArtworkJob?.cancel()
             _challenge.value = null
             _challengeArtwork.value = null
-            _pausePhotoChallenge.value = PausePhotoChallengeState(
-                minutes = mins,
+            _photoFirstChallenge.value = PhotoFirstChallengeState(
+                actionKind = "pause",
+                targetValue = mins.toString(),
                 actionLabel = label.ifBlank { "Pause YouTube & Reels ($mins min)" },
+                baseQuoteCount = 4,
                 itemKeys = PhotoChallengeCatalog.pickRandomPauseItems(3)
             )
             return
         }
-        _pausePhotoChallenge.value = null
+        if (actionKind == "uninstall") {
+            challengeArtworkJob?.cancel()
+            _challenge.value = null
+            _challengeArtwork.value = null
+            _photoFirstChallenge.value = PhotoFirstChallengeState(
+                actionKind = "uninstall",
+                targetValue = targetValue,
+                actionLabel = label.ifBlank { "Uninstall Android Guardian" },
+                baseQuoteCount = 6,
+                itemKeys = PhotoChallengeCatalog.pickRandomPauseItems(3)
+            )
+            return
+        }
+        _photoFirstChallenge.value = null
         val rustActionKind = when (actionKind) {
             "remove_instagram_keyword" -> "remove_keyword"
             "remove_instagram_profile" -> "remove_domain"
@@ -831,15 +857,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun selectPausePhotoSlot(slotIndex: Int) {
-        val cur = _pausePhotoChallenge.value ?: return
+    fun selectPhotoFirstSlot(slotIndex: Int) {
+        val cur = _photoFirstChallenge.value ?: return
         if (slotIndex in cur.itemKeys.indices && slotIndex !in cur.verifiedIndices) {
-            _pausePhotoChallenge.value = cur.copy(currentIndex = slotIndex)
+            _photoFirstChallenge.value = cur.copy(currentIndex = slotIndex)
         }
     }
 
-    fun replacePausePhotoSlot(slotIndex: Int, newItemKey: String) {
-        val cur = _pausePhotoChallenge.value ?: return
+    fun replacePhotoFirstSlot(slotIndex: Int, newItemKey: String) {
+        val cur = _photoFirstChallenge.value ?: return
         val updated = PhotoChallengeCatalog.swapOrReplaceSlot(
             currentSlots = cur.itemKeys,
             verifiedIndices = cur.verifiedIndices,
@@ -847,58 +873,63 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             newItemKey = newItemKey,
             allowedPool = PhotoChallengeCatalog.PAUSE_POOL_KEYS
         )
-        _pausePhotoChallenge.value = cur.copy(itemKeys = updated)
+        _photoFirstChallenge.value = cur.copy(itemKeys = updated)
     }
 
-    fun markPausePhotoVerified(slotIndex: Int) {
-        val cur = _pausePhotoChallenge.value ?: return
+    fun markPhotoFirstVerified(slotIndex: Int) {
+        val cur = _photoFirstChallenge.value ?: return
         if (slotIndex !in cur.itemKeys.indices) return
         val nextVerified = cur.verifiedIndices + slotIndex
         val nextUnverified = cur.itemKeys.indices.firstOrNull { it !in nextVerified }
         if (nextUnverified == null) {
-            transitionPausePhotosToQuotes(cur, skippedRemaining = 0)
+            transitionPhotoFirstToQuotes(cur, skippedRemaining = 0)
         } else {
-            _pausePhotoChallenge.value = cur.copy(
+            _photoFirstChallenge.value = cur.copy(
                 verifiedIndices = nextVerified,
                 currentIndex = nextUnverified
             )
         }
     }
 
-    fun skipPausePhotosToQuotes() {
-        val cur = _pausePhotoChallenge.value ?: return
-        transitionPausePhotosToQuotes(cur, skippedRemaining = cur.remainingCount)
+    fun skipPhotoFirstToQuotes() {
+        val cur = _photoFirstChallenge.value ?: return
+        transitionPhotoFirstToQuotes(cur, skippedRemaining = cur.remainingCount)
     }
 
-    fun cancelPausePhotoChallenge() {
-        _pausePhotoChallenge.value = null
-        unloadPausePhotoVerifier()
+    fun cancelPhotoFirstChallenge() {
+        _photoFirstChallenge.value = null
+        unloadPhotoChallengeVerifier()
     }
 
-    private fun transitionPausePhotosToQuotes(
-        photoState: PausePhotoChallengeState,
+    private fun transitionPhotoFirstToQuotes(
+        photoState: PhotoFirstChallengeState,
         skippedRemaining: Int
     ) {
-        _pausePhotoChallenge.value = null
-        unloadPausePhotoVerifier()
-        val totalQuotes = 4 + skippedRemaining.coerceAtLeast(0)
-        val transitionNotice = if (skippedRemaining == 0) {
-            "All 3 photos verified — complete 4 quotes to pause YouTube & Instagram Reels for ${photoState.minutes} minutes."
-        } else {
-            "Photos skipped (+$skippedRemaining quote${if (skippedRemaining == 1) "" else "s"} added) — complete $totalQuotes quotes total."
+        _photoFirstChallenge.value = null
+        unloadPhotoChallengeVerifier()
+        val totalQuotes = photoState.baseQuoteCount + skippedRemaining.coerceAtLeast(0)
+        val transitionNotice = when {
+            photoState.isUninstall && skippedRemaining == 0 ->
+                "All 3 photos verified — complete 6 quotes to disarm protection and uninstall Android Guardian."
+            photoState.isUninstall ->
+                "Photos skipped (+$skippedRemaining quote${if (skippedRemaining == 1) "" else "s"} added) — complete $totalQuotes quotes total to uninstall Android Guardian."
+            skippedRemaining == 0 ->
+                "All 3 photos verified — complete 4 quotes to pause YouTube & Instagram Reels for ${photoState.pauseMinutes} minutes."
+            else ->
+                "Photos skipped (+$skippedRemaining quote${if (skippedRemaining == 1) "" else "s"} added) — complete $totalQuotes quotes total."
         }
         runCatching {
             challengeStartExactQuoteSessionJson(
-                actionKind = "pause",
-                targetValue = photoState.minutes.toString(),
+                actionKind = photoState.actionKind,
+                targetValue = photoState.targetValue,
                 quoteCount = totalQuotes.toUInt(),
                 nowSecs = nowEpochSec().toULong()
             )
         }.onSuccess { rawJson ->
             val parsed = parseSessionView(
                 rawJson = rawJson,
-                actionKind = "pause",
-                targetValue = photoState.minutes.toString(),
+                actionKind = photoState.actionKind,
+                targetValue = photoState.targetValue,
                 label = photoState.actionLabel
             ).copy(notice = transitionNotice)
             _challenge.value = parsed
@@ -908,7 +939,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 categorySlug = parsed.quoteCategorySlug
             )
         }.onFailure {
-            _bannerMessage.value = "Failed to start pause quote challenge: ${it.message}"
+            _bannerMessage.value = "Failed to start quote challenge: ${it.message}"
         }
     }
 
@@ -1007,11 +1038,11 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             val obj = JSONObject(raw)
             when (obj.optString("status")) {
                 "completed" -> {
-                    applyUnlockedAction(active.actionKind, active.targetValue)
                     challengeArtworkJob?.cancel()
                     _challenge.value = null
                     _challengeArtwork.value = null
-                    _bannerMessage.value = "Challenge completed: ${active.actionLabel}"
+                    val customBanner = applyUnlockedAction(active.actionKind, active.targetValue)
+                    _bannerMessage.value = customBanner ?: "Challenge completed: ${active.actionLabel}"
                 }
                 "in_progress" -> {
                     val sessionObj = obj.getJSONObject("session")
@@ -1035,29 +1066,33 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun applyUnlockedAction(kind: String, targetValue: String) {
+    private fun applyUnlockedAction(kind: String, targetValue: String): String? {
         when (kind) {
             "pause" -> {
                 val mins = targetValue.toLongOrNull() ?: 15L
                 repository.mutateState { it.copy(pausedUntilEpochSec = nowEpochSec() + mins * 60L) }
+                return null
             }
             "remove_domain" -> {
                 val norm = targetValue.trim().lowercase()
                 repository.mutateState {
                     it.copy(blockedDomains = it.blockedDomains.filterNot { d -> d.equals(norm, ignoreCase = true) })
                 }
+                return null
             }
             "remove_url_path" -> {
                 val norm = targetValue.trim().lowercase()
                 repository.mutateState {
                     it.copy(blockedUrlPaths = it.blockedUrlPaths.filterNot { p -> p.equals(norm, ignoreCase = true) })
                 }
+                return null
             }
             "remove_package" -> {
                 val norm = targetValue.trim().lowercase()
                 repository.mutateState {
                     it.copy(blockedPackages = it.blockedPackages.filterNot { p -> p.equals(norm, ignoreCase = true) })
                 }
+                return null
             }
             "remove_instagram_keyword" -> {
                 val norm = targetValue.trim().lowercase()
@@ -1068,6 +1103,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                         }
                     )
                 }
+                return null
             }
             "remove_instagram_profile" -> {
                 val norm = targetValue.trim().lowercase()
@@ -1078,18 +1114,31 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                         }
                     )
                 }
+                return null
             }
             "disable_youtube_guard" -> {
                 repository.mutateState { it.copy(youtubeGuardEnabled = false) }
+                return null
             }
             "uninstall" -> {
-                val released = repository.releaseDeviceOwnerAfterChallenge()
-                _bannerMessage.value = if (released) {
-                    "Device Owner released cleanly. App can now be uninstalled."
+                if (targetValue == "release_only") {
+                    val released = repository.releaseDeviceOwnerAfterChallenge()
+                    return if (released) {
+                        "Device Owner released cleanly. App can now be uninstalled."
+                    } else {
+                        "Device Owner was not active or could not be released."
+                    }
                 } else {
-                    "Device Owner was not active or could not be released."
+                    val ready = repository.prepareAuthorizedUninstallAfterChallenge()
+                    _launchSystemUninstall.value = true
+                    return if (ready) {
+                        "Protection disarmed cleanly. Launching Android uninstaller..."
+                    } else {
+                        "Uninstall unlocked — launching Android uninstaller (check Device Admin if prompted)."
+                    }
                 }
             }
+            else -> return null
         }
     }
 

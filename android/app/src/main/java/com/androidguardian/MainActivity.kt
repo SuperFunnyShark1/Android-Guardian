@@ -2,7 +2,10 @@ package com.androidguardian
 
 import android.content.ComponentCallbacks2
 import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -67,7 +70,7 @@ import com.androidguardian.service.AccessibilitySelfHealer
 import com.androidguardian.service.GuardianNotificationListenerService
 import com.androidguardian.ui.ActiveChallengeState
 import com.androidguardian.ui.GuardianViewModel
-import com.androidguardian.ui.PausePhotoChallengeState
+import com.androidguardian.ui.PhotoFirstChallengeState
 import com.androidguardian.ui.screens.AlarmsScreen
 import com.androidguardian.ui.screens.BlocklistScreen
 import com.androidguardian.ui.screens.ChallengeRunnerScreen
@@ -163,7 +166,8 @@ class MainActivity : ComponentActivity() {
             var selectedTab by rememberSaveable { mutableIntStateOf(TAB_DAILY) }
             val state by viewModel.state.collectAsState()
             val challenge by viewModel.challenge.collectAsState()
-            val pausePhotoChallenge by viewModel.pausePhotoChallenge.collectAsState()
+            val photoFirstChallenge by viewModel.photoFirstChallenge.collectAsState()
+            val launchSystemUninstall by viewModel.launchSystemUninstall.collectAsState()
             val banner by viewModel.bannerMessage.collectAsState()
             val snackbarHostState = remember { SnackbarHostState() }
 
@@ -173,7 +177,7 @@ class MainActivity : ComponentActivity() {
             val touchFxAllowed = isTouchFxAllowed(selectedTab, resolvedAppTheme)
             val themeMode = resolveScreenThemeMode(
                 selectedTab = selectedTab,
-                hasActiveChallenge = challenge != null || pausePhotoChallenge != null,
+                hasActiveChallenge = challenge != null || photoFirstChallenge != null,
                 resolvedAppTheme = resolvedAppTheme
             )
 
@@ -194,6 +198,23 @@ class MainActivity : ComponentActivity() {
                 if (banner != null) {
                     snackbarHostState.showSnackbar(banner!!)
                     viewModel.clearBanner()
+                }
+            }
+
+            LaunchedEffect(launchSystemUninstall) {
+                if (launchSystemUninstall) {
+                    viewModel.consumeLaunchSystemUninstall()
+                    val deleteIntent = Intent(
+                        Intent.ACTION_DELETE,
+                        Uri.parse("package:$packageName")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val fallbackIntent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (runCatching { startActivity(deleteIntent) }.isFailure) {
+                        runCatching { startActivity(fallbackIntent) }
+                    }
                 }
             }
 
@@ -327,7 +348,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     state = state,
                                     challenge = challenge,
-                                    pausePhotoChallenge = pausePhotoChallenge,
+                                    photoFirstChallenge = photoFirstChallenge,
                                     resolvedAppTheme = resolvedAppTheme,
                                     onSelectThemePreference = handleThemePreferenceSelect,
                                     onToggleThemeSound = handleToggleThemeSound,
@@ -435,7 +456,7 @@ private fun GuardianTabContent(
     onSelectTab: (Int) -> Unit,
     state: GuardianState,
     challenge: ActiveChallengeState?,
-    pausePhotoChallenge: PausePhotoChallengeState?,
+    photoFirstChallenge: PhotoFirstChallengeState?,
     resolvedAppTheme: ResolvedAppTheme,
     onSelectThemePreference: (AppThemePreference) -> Unit,
     onToggleThemeSound: (Boolean) -> Unit,
@@ -569,19 +590,19 @@ private fun GuardianTabContent(
             val challengeArtwork by viewModel.challengeArtwork.collectAsState()
             ChallengeRunnerScreen(
                 challenge = challenge,
-                pausePhotoChallenge = pausePhotoChallenge,
+                photoFirstChallenge = photoFirstChallenge,
                 artwork = challengeArtwork,
                 nowEpochSec = nowEpochSec,
                 devSkipEnabled = viewModel.devSkipEnabled,
-                pauseVerifierStatus = viewModel.pausePhotoVerifierStatus(),
-                pauseVerifierDetail = viewModel.pausePhotoVerifierDetail(),
-                onVerifyPausePhoto = { bmp, key -> viewModel.verifyPausePhoto(bmp, key) },
-                onSelectPausePhotoSlot = { viewModel.selectPausePhotoSlot(it) },
-                onReplacePausePhotoSlot = { idx, key -> viewModel.replacePausePhotoSlot(idx, key) },
-                onPausePhotoVerified = { viewModel.markPausePhotoVerified(it) },
-                onSkipPausePhotos = { viewModel.skipPausePhotosToQuotes() },
-                onCancelPausePhotos = { viewModel.cancelPausePhotoChallenge() },
-                onUnloadPausePhotoVerifier = { viewModel.unloadPausePhotoVerifier() },
+                photoVerifierStatus = viewModel.photoVerifierStatus(),
+                photoVerifierDetail = viewModel.photoVerifierDetail(),
+                onVerifyChallengePhoto = { bmp, key -> viewModel.verifyChallengePhoto(bmp, key) },
+                onSelectPhotoFirstSlot = { viewModel.selectPhotoFirstSlot(it) },
+                onReplacePhotoFirstSlot = { idx, key -> viewModel.replacePhotoFirstSlot(idx, key) },
+                onPhotoFirstVerified = { viewModel.markPhotoFirstVerified(it) },
+                onSkipPhotoFirst = { viewModel.skipPhotoFirstToQuotes() },
+                onCancelPhotoFirst = { viewModel.cancelPhotoFirstChallenge() },
+                onUnloadPhotoVerifier = { viewModel.unloadPhotoChallengeVerifier() },
                 onAudioListened = { viewModel.submitAudioListened() },
                 onSubmitTyped = { viewModel.submitTypedSegment(it) },
                 onSubmitSpoken = { t, d -> viewModel.submitSpokenTranscript(t, d) },
@@ -650,8 +671,12 @@ private fun GuardianTabContent(
                 onActivateTamperGuard = { viewModel.activateTamperGuardIfVerified() },
                 onSetProductionLockdownDebugging = { viewModel.setProductionLockdownDebugging(it) },
                 onSetProductionLockdownFactoryReset = { viewModel.setProductionLockdownFactoryReset(it) },
+                onRequestUninstall = {
+                    viewModel.startChallenge("uninstall", "launch_uninstaller", "Uninstall Android Guardian")
+                    onSelectTab(TAB_CHALLENGE)
+                },
                 onRequestReleaseDeviceOwner = {
-                    viewModel.startChallenge("uninstall", "", "Release Device Owner")
+                    viewModel.startChallenge("uninstall", "release_only", "Release Device Owner")
                     onSelectTab(TAB_CHALLENGE)
                 },
                 onPrepareFastDevUninstall = { viewModel.prepareFastDevUninstall() }

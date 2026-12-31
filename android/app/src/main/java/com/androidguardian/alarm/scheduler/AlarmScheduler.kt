@@ -229,6 +229,12 @@ object AlarmScheduler {
         addTrackedKey(context, KEY_WAKEUP_CHECK)
     }
 
+    fun cancelAllAlarms(context: Context) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        cancelAllTrackedPendingIntents(context, am)
+        saveTrackedKeys(context, emptySet())
+    }
+
     private fun scheduleAlarmClock(
         context: Context,
         am: AlarmManager,

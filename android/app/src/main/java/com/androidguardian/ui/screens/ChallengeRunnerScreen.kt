@@ -63,7 +63,7 @@ import com.androidguardian.alarm.challenge.photo.PhotoChallengeCatalog
 import com.androidguardian.alarm.challenge.photo.VerifierStatus
 import com.androidguardian.data.LoadedArtwork
 import com.androidguardian.ui.ActiveChallengeState
-import com.androidguardian.ui.PausePhotoChallengeState
+import com.androidguardian.ui.PhotoFirstChallengeState
 import com.androidguardian.ui.components.MobileClipPhotoChallengeView
 import com.androidguardian.ui.theme.ChBorder
 import com.androidguardian.ui.theme.ChBorderStrong
@@ -96,13 +96,13 @@ private val NoOpTextToolbar = object : TextToolbar {
 @Composable
 fun ChallengeRunnerScreen(
     challenge: ActiveChallengeState?,
-    pausePhotoChallenge: PausePhotoChallengeState? = null,
+    photoFirstChallenge: PhotoFirstChallengeState? = null,
     artwork: LoadedArtwork? = null,
     nowEpochSec: Long,
     devSkipEnabled: Boolean,
-    pauseVerifierStatus: VerifierStatus = VerifierStatus.MODEL_MISSING,
-    pauseVerifierDetail: String = "",
-    onVerifyPausePhoto: suspend (android.graphics.Bitmap, String) -> com.androidguardian.alarm.challenge.photo.PhotoVerificationResult = { _, k ->
+    photoVerifierStatus: VerifierStatus = VerifierStatus.MODEL_MISSING,
+    photoVerifierDetail: String = "",
+    onVerifyChallengePhoto: suspend (android.graphics.Bitmap, String) -> com.androidguardian.alarm.challenge.photo.PhotoVerificationResult = { _, k ->
         com.androidguardian.alarm.challenge.photo.PhotoVerificationResult(
             passed = false,
             itemKey = k,
@@ -114,12 +114,12 @@ fun ChallengeRunnerScreen(
             status = VerifierStatus.MODEL_MISSING
         )
     },
-    onSelectPausePhotoSlot: (Int) -> Unit = {},
-    onReplacePausePhotoSlot: (Int, String) -> Unit = { _, _ -> },
-    onPausePhotoVerified: (Int) -> Unit = {},
-    onSkipPausePhotos: () -> Unit = {},
-    onCancelPausePhotos: () -> Unit = {},
-    onUnloadPausePhotoVerifier: () -> Unit = {},
+    onSelectPhotoFirstSlot: (Int) -> Unit = {},
+    onReplacePhotoFirstSlot: (Int, String) -> Unit = { _, _ -> },
+    onPhotoFirstVerified: (Int) -> Unit = {},
+    onSkipPhotoFirst: () -> Unit = {},
+    onCancelPhotoFirst: () -> Unit = {},
+    onUnloadPhotoVerifier: () -> Unit = {},
     onAudioListened: () -> Unit = {},
     onSubmitTyped: (String) -> Unit,
     onSubmitSpoken: (String, Long) -> Unit,
@@ -182,13 +182,17 @@ fun ChallengeRunnerScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            if (pausePhotoChallenge != null) "Pause Photo Verification" else "Quote Challenge",
+            text = when {
+                photoFirstChallenge?.isUninstall == true -> "Uninstall Photo Verification"
+                photoFirstChallenge != null -> "Pause Photo Verification"
+                else -> "Quote Challenge"
+            },
             style = MaterialTheme.typography.headlineSmall
         )
 
-        if (pausePhotoChallenge != null) {
+        if (photoFirstChallenge != null) {
             DisposableEffect(Unit) {
-                onDispose { onUnloadPausePhotoVerifier() }
+                onDispose { onUnloadPhotoVerifier() }
             }
             Card(
                 colors = CardDefaults.cardColors(containerColor = ChSurface),
@@ -197,18 +201,26 @@ fun ChallengeRunnerScreen(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "PAUSE YOUTUBE & REELS ONLY",
+                        text = if (photoFirstChallenge.isUninstall) {
+                            "UNINSTALL ANDROID GUARDIAN"
+                        } else {
+                            "PAUSE YOUTUBE & REELS ONLY"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = ChCrimson
                     )
                     Text(
-                        text = "Step 1 of 2: Take 3 photos first (swappable within the 7 allowed objects), then complete 4 quotes. Skipping adds +3 quotes (7 total). Adult DNS, blocked sites/apps, Tamper Guard & blocked Instagram profiles never pause.",
+                        text = if (photoFirstChallenge.isUninstall) {
+                            "Step 1 of 2: Take 3 photos first (swappable within the 7 allowed objects), then complete 6 quotes. Skipping adds +3 quotes (9 total). Completing this challenge disarms protection and opens Android's uninstall dialog."
+                        } else {
+                            "Step 1 of 2: Take 3 photos first (swappable within the 7 allowed objects), then complete 4 quotes. Skipping adds +3 quotes (7 total). Adult DNS, blocked sites/apps, Tamper Guard & blocked Instagram profiles never pause."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = ChText
                     )
                     Button(
-                        onClick = onCancelPausePhotos,
+                        onClick = onCancelPhotoFirst,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ChBtnFill,
                             contentColor = ChText
@@ -222,21 +234,21 @@ fun ChallengeRunnerScreen(
             }
             MobileClipPhotoChallengeView(
                 headerTitle = "Step 1 of 2 · Photo Verification",
-                itemKeys = pausePhotoChallenge.itemKeys,
-                verifiedIndices = pausePhotoChallenge.verifiedIndices,
-                currentIndex = pausePhotoChallenge.currentIndex,
+                itemKeys = photoFirstChallenge.itemKeys,
+                verifiedIndices = photoFirstChallenge.verifiedIndices,
+                currentIndex = photoFirstChallenge.currentIndex,
                 allowedPool = PhotoChallengeCatalog.PAUSE_POOL_KEYS,
-                verifierStatus = pauseVerifierStatus,
-                verifierDetail = pauseVerifierDetail,
+                verifierStatus = photoVerifierStatus,
+                verifierDetail = photoVerifierDetail,
                 primaryAccent = ChEmber,
                 cardBorderColor = ChBorder,
-                skipButtonLabel = "Skip Photos (+${pausePhotoChallenge.remainingCount} Quote${if (pausePhotoChallenge.remainingCount == 1) "" else "s"} → ${pausePhotoChallenge.nextQuotesIfSkipped} Quotes Total)",
-                onSelectSlot = onSelectPausePhotoSlot,
-                onReplaceSlot = onReplacePausePhotoSlot,
-                onVerifyBitmap = onVerifyPausePhoto,
-                onSlotVerified = onPausePhotoVerified,
-                onSkipPhotos = onSkipPausePhotos,
-                onDevSimulatePhotoPass = { onPausePhotoVerified(pausePhotoChallenge.currentIndex) }
+                skipButtonLabel = "Skip Photos (+${photoFirstChallenge.remainingCount} Quote${if (photoFirstChallenge.remainingCount == 1) "" else "s"} → ${photoFirstChallenge.nextQuotesIfSkipped} Quotes Total)",
+                onSelectSlot = onSelectPhotoFirstSlot,
+                onReplaceSlot = onReplacePhotoFirstSlot,
+                onVerifyBitmap = onVerifyChallengePhoto,
+                onSlotVerified = onPhotoFirstVerified,
+                onSkipPhotos = onSkipPhotoFirst,
+                onDevSimulatePhotoPass = { onPhotoFirstVerified(photoFirstChallenge.currentIndex) }
             )
             return@Column
         }
@@ -249,7 +261,7 @@ fun ChallengeRunnerScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("No active challenge", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Challenges start automatically when you pause YouTube & Reels protection, remove a blocked rule, or release Device Owner.",
+                        "Challenges start automatically when you pause YouTube & Reels protection, remove a blocked rule, release Device Owner, or uninstall Android Guardian.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
