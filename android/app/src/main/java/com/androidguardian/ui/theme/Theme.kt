@@ -91,12 +91,20 @@ fun resolveEffectiveTheme(preference: AppThemePreference, monthValue: Int): Reso
         AppThemePreference.HALLOWEEN -> ResolvedAppTheme.HALLOWEEN
     }
 
+const val TAB_DAILY = 0
+const val TAB_ALARMS = 1
+const val TAB_OVERVIEW = 2
+const val TAB_BLOCKLIST = 3
+const val TAB_CHALLENGE = 4
+const val TAB_YT_REELS = 5
+const val TAB_SETUP = 6
+
 /**
- * Daily Quote (tab 1) and Challenges (tab 3) are strict sanctuary screens:
+ * Daily Quote (tab 0) and Challenges (tab 4) are strict sanctuary screens:
  * never apply seasonal colors, animations, or tap/tab SFX to them.
  */
 fun isThemeFxAllowedForTab(selectedTab: Int): Boolean =
-    selectedTab != 1 && selectedTab != 3
+    selectedTab != TAB_DAILY && selectedTab != TAB_CHALLENGE
 
 fun isTouchFxAllowed(selectedTab: Int, resolvedAppTheme: ResolvedAppTheme): Boolean =
     isThemeFxAllowedForTab(selectedTab) && resolvedAppTheme != ResolvedAppTheme.DEFAULT
@@ -106,9 +114,9 @@ fun resolveScreenThemeMode(
     hasActiveChallenge: Boolean,
     resolvedAppTheme: ResolvedAppTheme
 ): GuardianThemeMode = when {
-    selectedTab == 1 -> GuardianThemeMode.QotdLight
-    selectedTab == 3 && hasActiveChallenge -> GuardianThemeMode.ChallengeObsidian
-    selectedTab == 3 -> GuardianThemeMode.DefaultDark
+    selectedTab == TAB_DAILY -> GuardianThemeMode.QotdLight
+    selectedTab == TAB_CHALLENGE && hasActiveChallenge -> GuardianThemeMode.ChallengeObsidian
+    selectedTab == TAB_CHALLENGE -> GuardianThemeMode.DefaultDark
     resolvedAppTheme == ResolvedAppTheme.CHRISTMAS -> GuardianThemeMode.Christmas
     resolvedAppTheme == ResolvedAppTheme.HALLOWEEN -> GuardianThemeMode.Halloween
     else -> GuardianThemeMode.DefaultDark

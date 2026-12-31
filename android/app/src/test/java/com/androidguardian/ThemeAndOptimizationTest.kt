@@ -8,6 +8,13 @@ import com.androidguardian.ui.theme.AppThemePreference
 import com.androidguardian.ui.theme.GuardianThemeMode
 import com.androidguardian.ui.theme.HallowText
 import com.androidguardian.ui.theme.ResolvedAppTheme
+import com.androidguardian.ui.theme.TAB_ALARMS
+import com.androidguardian.ui.theme.TAB_BLOCKLIST
+import com.androidguardian.ui.theme.TAB_CHALLENGE
+import com.androidguardian.ui.theme.TAB_DAILY
+import com.androidguardian.ui.theme.TAB_OVERVIEW
+import com.androidguardian.ui.theme.TAB_SETUP
+import com.androidguardian.ui.theme.TAB_YT_REELS
 import com.androidguardian.ui.theme.TextPrimary
 import com.androidguardian.ui.theme.ThemeEffectsController
 import com.androidguardian.ui.theme.ThemeSoundPlayer
@@ -66,43 +73,51 @@ class ThemeAndOptimizationTest {
 
     @Test
     fun sanctuaryTabsNeverReceiveSeasonalThemesOrEffects() {
-        // Daily Quote (tab 1) and Challenges (tab 3) must remain strictly serious under every theme.
+        assertEquals(0, TAB_DAILY)
+        assertEquals(1, TAB_ALARMS)
+        assertEquals(2, TAB_OVERVIEW)
+        assertEquals(3, TAB_BLOCKLIST)
+        assertEquals(4, TAB_CHALLENGE)
+        assertEquals(5, TAB_YT_REELS)
+        assertEquals(6, TAB_SETUP)
+
+        // Daily Quote (tab 0) and Challenges (tab 4) must remain strictly serious under every theme.
         for (resolved in ResolvedAppTheme.entries) {
             assertEquals(
                 GuardianThemeMode.QotdLight,
-                resolveScreenThemeMode(selectedTab = 1, hasActiveChallenge = false, resolvedAppTheme = resolved)
+                resolveScreenThemeMode(selectedTab = TAB_DAILY, hasActiveChallenge = false, resolvedAppTheme = resolved)
             )
             assertEquals(
                 GuardianThemeMode.ChallengeObsidian,
-                resolveScreenThemeMode(selectedTab = 3, hasActiveChallenge = true, resolvedAppTheme = resolved)
+                resolveScreenThemeMode(selectedTab = TAB_CHALLENGE, hasActiveChallenge = true, resolvedAppTheme = resolved)
             )
             assertEquals(
                 GuardianThemeMode.DefaultDark,
-                resolveScreenThemeMode(selectedTab = 3, hasActiveChallenge = false, resolvedAppTheme = resolved)
+                resolveScreenThemeMode(selectedTab = TAB_CHALLENGE, hasActiveChallenge = false, resolvedAppTheme = resolved)
             )
         }
 
-        // Fx strictly allowed on Overview(0), Blocklist(2), YT/Reels(4), Setup(5), Alarms(6); disallowed on Daily(1), Challenge(3)
-        assertTrue(isThemeFxAllowedForTab(0))
-        assertFalse(isThemeFxAllowedForTab(1))
-        assertTrue(isThemeFxAllowedForTab(2))
-        assertFalse(isThemeFxAllowedForTab(3))
-        assertTrue(isThemeFxAllowedForTab(4))
-        assertTrue(isThemeFxAllowedForTab(5))
-        assertTrue(isThemeFxAllowedForTab(6))
+        // Fx strictly allowed on Alarms(1), Overview(2), Blocklist(3), YT/Reels(5), Setup(6); disallowed on Daily(0), Challenge(4)
+        assertFalse(isThemeFxAllowedForTab(TAB_DAILY))
+        assertTrue(isThemeFxAllowedForTab(TAB_ALARMS))
+        assertTrue(isThemeFxAllowedForTab(TAB_OVERVIEW))
+        assertTrue(isThemeFxAllowedForTab(TAB_BLOCKLIST))
+        assertFalse(isThemeFxAllowedForTab(TAB_CHALLENGE))
+        assertTrue(isThemeFxAllowedForTab(TAB_YT_REELS))
+        assertTrue(isThemeFxAllowedForTab(TAB_SETUP))
 
         // Non-sanctuary tabs apply seasonal theme cleanly
         assertEquals(
             GuardianThemeMode.DefaultDark,
-            resolveScreenThemeMode(selectedTab = 0, hasActiveChallenge = false, resolvedAppTheme = ResolvedAppTheme.DEFAULT)
+            resolveScreenThemeMode(selectedTab = TAB_OVERVIEW, hasActiveChallenge = false, resolvedAppTheme = ResolvedAppTheme.DEFAULT)
         )
         assertEquals(
             GuardianThemeMode.Christmas,
-            resolveScreenThemeMode(selectedTab = 0, hasActiveChallenge = false, resolvedAppTheme = ResolvedAppTheme.CHRISTMAS)
+            resolveScreenThemeMode(selectedTab = TAB_ALARMS, hasActiveChallenge = false, resolvedAppTheme = ResolvedAppTheme.CHRISTMAS)
         )
         assertEquals(
             GuardianThemeMode.Halloween,
-            resolveScreenThemeMode(selectedTab = 2, hasActiveChallenge = false, resolvedAppTheme = ResolvedAppTheme.HALLOWEEN)
+            resolveScreenThemeMode(selectedTab = TAB_BLOCKLIST, hasActiveChallenge = false, resolvedAppTheme = ResolvedAppTheme.HALLOWEEN)
         )
     }
 
@@ -164,26 +179,28 @@ class ThemeAndOptimizationTest {
 
     @Test
     fun defaultThemeDisablesTouchFxAndSoundsWhileSeasonalThemesKeepThem() {
-        for (tab in listOf(0, 1, 2, 3, 4, 5, 6)) {
+        for (tab in listOf(TAB_DAILY, TAB_ALARMS, TAB_OVERVIEW, TAB_BLOCKLIST, TAB_CHALLENGE, TAB_YT_REELS, TAB_SETUP)) {
             assertFalse(
                 "Tab $tab must disable touch FX/sounds under DEFAULT theme",
                 isTouchFxAllowed(tab, ResolvedAppTheme.DEFAULT)
             )
         }
-        assertTrue(isThemeFxAllowedForTab(0))
-        assertTrue(isThemeFxAllowedForTab(2))
-        assertTrue(isThemeFxAllowedForTab(4))
-        assertTrue(isThemeFxAllowedForTab(5))
-        assertTrue(isThemeFxAllowedForTab(6))
+        assertFalse(isThemeFxAllowedForTab(TAB_DAILY))
+        assertTrue(isThemeFxAllowedForTab(TAB_ALARMS))
+        assertTrue(isThemeFxAllowedForTab(TAB_OVERVIEW))
+        assertTrue(isThemeFxAllowedForTab(TAB_BLOCKLIST))
+        assertFalse(isThemeFxAllowedForTab(TAB_CHALLENGE))
+        assertTrue(isThemeFxAllowedForTab(TAB_YT_REELS))
+        assertTrue(isThemeFxAllowedForTab(TAB_SETUP))
 
         for (seasonal in listOf(ResolvedAppTheme.CHRISTMAS, ResolvedAppTheme.HALLOWEEN)) {
-            assertTrue(isTouchFxAllowed(0, seasonal))
-            assertFalse(isTouchFxAllowed(1, seasonal))
-            assertTrue(isTouchFxAllowed(2, seasonal))
-            assertFalse(isTouchFxAllowed(3, seasonal))
-            assertTrue(isTouchFxAllowed(4, seasonal))
-            assertTrue(isTouchFxAllowed(5, seasonal))
-            assertTrue(isTouchFxAllowed(6, seasonal))
+            assertFalse(isTouchFxAllowed(TAB_DAILY, seasonal))
+            assertTrue(isTouchFxAllowed(TAB_ALARMS, seasonal))
+            assertTrue(isTouchFxAllowed(TAB_OVERVIEW, seasonal))
+            assertTrue(isTouchFxAllowed(TAB_BLOCKLIST, seasonal))
+            assertFalse(isTouchFxAllowed(TAB_CHALLENGE, seasonal))
+            assertTrue(isTouchFxAllowed(TAB_YT_REELS, seasonal))
+            assertTrue(isTouchFxAllowed(TAB_SETUP, seasonal))
         }
 
         class FakeSoundPlayer : ThemeSoundPlayer {

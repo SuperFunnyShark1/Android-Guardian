@@ -7,20 +7,32 @@ import android.service.notification.NotificationListenerService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,13 +45,19 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,9 +78,17 @@ import com.androidguardian.ui.theme.AndroidGuardianTheme
 import com.androidguardian.ui.theme.AnimatedThemeBackground
 import com.androidguardian.ui.theme.AppThemePreference
 import com.androidguardian.ui.theme.GuardianIcons
+import com.androidguardian.ui.theme.GuardianSemanticColors
 import com.androidguardian.ui.theme.LocalGuardianColors
 import com.androidguardian.ui.theme.LocalThemeEffects
 import com.androidguardian.ui.theme.ResolvedAppTheme
+import com.androidguardian.ui.theme.TAB_ALARMS
+import com.androidguardian.ui.theme.TAB_BLOCKLIST
+import com.androidguardian.ui.theme.TAB_CHALLENGE
+import com.androidguardian.ui.theme.TAB_DAILY
+import com.androidguardian.ui.theme.TAB_OVERVIEW
+import com.androidguardian.ui.theme.TAB_SETUP
+import com.androidguardian.ui.theme.TAB_YT_REELS
 import com.androidguardian.ui.theme.ThemeEffectsController
 import com.androidguardian.ui.theme.ThemeEffectsOverlay
 import com.androidguardian.ui.theme.ThemeSoundEngine
@@ -123,17 +149,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val tabs = listOf(
-            NavTab("Overview", GuardianIcons.Dashboard),
             NavTab("Daily", GuardianIcons.WbSunny),
+            NavTab("Alarms", GuardianIcons.Alarm),
+            NavTab("Overview", GuardianIcons.Dashboard),
             NavTab("Blocklist", GuardianIcons.Block),
             NavTab("Challenge", GuardianIcons.MenuBook),
             NavTab("YT/Reels", GuardianIcons.PlayCircle),
-            NavTab("Setup", GuardianIcons.Checklist),
-            NavTab("Alarms", GuardianIcons.Alarm)
+            NavTab("Setup", GuardianIcons.Checklist)
         )
 
         setContent {
-            var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+            var selectedTab by rememberSaveable { mutableIntStateOf(TAB_DAILY) }
             val state by viewModel.state.collectAsState()
             val challenge by viewModel.challenge.collectAsState()
             val banner by viewModel.bannerMessage.collectAsState()
@@ -172,8 +198,8 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(selectedTab) {
                 viewModel.checkChallengeExpiry()
                 when (selectedTab) {
-                    1 -> viewModel.ensureQotdArtworkLoaded()
-                    3 -> viewModel.ensureChallengeArtworkLoaded()
+                    TAB_DAILY -> viewModel.ensureQotdArtworkLoaded()
+                    TAB_CHALLENGE -> viewModel.ensureChallengeArtworkLoaded()
                 }
             }
 
@@ -214,13 +240,6 @@ class MainActivity : ComponentActivity() {
 
             AndroidGuardianTheme(mode = themeMode) {
                 val semantics = LocalGuardianColors.current
-                val navItemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = semantics.navSelectedIcon,
-                    selectedTextColor = semantics.navSelectedText,
-                    unselectedIconColor = semantics.navUnselected,
-                    unselectedTextColor = semantics.navUnselected,
-                    indicatorColor = semantics.navIndicator
-                )
 
                 val rootTapModifier = if (touchFxAllowed) {
                     Modifier.pointerInput(effectsController) {
@@ -271,51 +290,28 @@ class MainActivity : ComponentActivity() {
                             containerColor = if (bgFxAllowed) Color.Transparent else MaterialTheme.colorScheme.background,
                             snackbarHost = { SnackbarHost(snackbarHostState) },
                             bottomBar = {
-                                NavigationBar(
-                                    containerColor = semantics.navContainer,
-                                    modifier = Modifier.onSizeChanged { navSize ->
-                                        bottomNavHeightPx = navSize.height.toFloat()
-                                    }
-                                ) {
-                                    tabs.forEachIndexed { idx, tab ->
-                                        NavigationBarItem(
-                                            selected = selectedTab == idx,
-                                            onClick = {
-                                                if (idx != selectedTab) {
-                                                    if (isTouchFxAllowed(idx, resolvedAppTheme)) {
-                                                        effectsController.onTabSwitch(
-                                                            tabIndex = idx,
-                                                            tabCount = tabs.size,
-                                                            widthPx = rootWidthPx,
-                                                            heightPx = rootHeightPx,
-                                                            bottomNavHeightPx = bottomNavHeightPx
-                                                        )
-                                                    } else {
-                                                        effectsController.clearAll()
-                                                    }
-                                                }
-                                                selectedTab = idx
-                                            },
-                                            colors = navItemColors,
-                                            icon = {
-                                                Icon(
-                                                    tab.icon,
-                                                    contentDescription = tab.label,
-                                                    modifier = Modifier.size(20.dp)
+                                ScrollableGuardianBottomBar(
+                                    tabs = tabs,
+                                    selectedTab = selectedTab,
+                                    semantics = semantics,
+                                    onTabSelected = { idx ->
+                                        if (idx != selectedTab) {
+                                            if (isTouchFxAllowed(idx, resolvedAppTheme)) {
+                                                effectsController.onTabSwitch(
+                                                    tabIndex = idx,
+                                                    tabCount = tabs.size,
+                                                    widthPx = rootWidthPx,
+                                                    heightPx = rootHeightPx,
+                                                    bottomNavHeightPx = bottomNavHeightPx
                                                 )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = tab.label,
-                                                    fontSize = 9.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Clip
-                                                )
+                                            } else {
+                                                effectsController.clearAll()
                                             }
-                                        )
-                                    }
-                                }
+                                        }
+                                        selectedTab = idx
+                                    },
+                                    onBarMeasuredHeight = { bottomNavHeightPx = it }
+                                )
                             }
                         ) { innerPadding ->
                             Box(modifier = Modifier.padding(innerPadding)) {
@@ -348,6 +344,89 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun ScrollableGuardianBottomBar(
+    tabs: List<NavTab>,
+    selectedTab: Int,
+    semantics: GuardianSemanticColors,
+    onTabSelected: (Int) -> Unit,
+    onBarMeasuredHeight: (Float) -> Unit
+) {
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(selectedTab) {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val targetInfo = visible.firstOrNull { it.index == selectedTab }
+        val viewportEnd = listState.layoutInfo.viewportEndOffset
+        val isFullyVisible = targetInfo != null &&
+            targetInfo.offset >= 0 &&
+            (targetInfo.offset + targetInfo.size) <= viewportEnd
+        if (!isFullyVisible) {
+            listState.animateScrollToItem(selectedTab)
+        }
+    }
+
+    Surface(
+        color = semantics.navContainer,
+        tonalElevation = 3.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { navSize ->
+                onBarMeasuredHeight(navSize.height.toFloat())
+            }
+    ) {
+        LazyRow(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                .padding(vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            itemsIndexed(tabs) { idx, tab ->
+                val isSelected = selectedTab == idx
+                Column(
+                    modifier = Modifier
+                        .width(92.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(role = Role.Tab) { onTabSelected(idx) }
+                        .semantics { selected = isSelected }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (isSelected) semantics.navIndicator else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (isSelected) semantics.navSelectedIcon else semantics.navUnselected,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Text(
+                        text = tab.label,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) semantics.navSelectedText else semantics.navUnselected,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun GuardianTabContent(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
@@ -361,9 +440,9 @@ private fun GuardianTabContent(
     var nowEpochSec by remember { mutableLongStateOf(viewModel.nowEpochSec()) }
     var nowEpochMs by remember { mutableLongStateOf(viewModel.nowEpochMs()) }
     val needsLiveTicker = when (selectedTab) {
-        0, 4, 6 -> true
-        3 -> challenge != null
-        5 -> state.isPaused(nowEpochSec)
+        TAB_OVERVIEW, TAB_YT_REELS, TAB_ALARMS -> true
+        TAB_CHALLENGE -> challenge != null
+        TAB_SETUP -> state.isPaused(nowEpochSec)
         else -> false
     }
 
@@ -380,7 +459,49 @@ private fun GuardianTabContent(
     }
 
     when (selectedTab) {
-        0 -> {
+        TAB_DAILY -> {
+            val qotdState by viewModel.qotdState.collectAsState()
+            val qotdArtwork by viewModel.qotdArtwork.collectAsState()
+            val qotdOffset by viewModel.qotdOffset.collectAsState()
+            QuoteOfTheDayScreen(
+                qotd = qotdState,
+                artwork = qotdArtwork,
+                isCarriedToday = qotdState != null && state.qotdCommittedDayNum == qotdState?.dayNum,
+                offset = qotdOffset,
+                onStepOffset = { viewModel.stepQotdOffset(it) },
+                onResetToday = { viewModel.resetQotdToToday() },
+                onToggleCarryIntoToday = { viewModel.toggleCarryIntoToday(it) }
+            )
+        }
+        TAB_ALARMS -> {
+            val alarmSnapshot by viewModel.alarmSnapshot.collectAsState()
+            val alarmReadiness by viewModel.alarmReadiness.collectAsState()
+            val deviceOwnerStatus by viewModel.deviceOwnerStatus.collectAsState()
+            val morningFocusRemainingMs = if (nowEpochMs >= 0L) viewModel.morningFocusLockRemainingMs() else 0L
+            AlarmsScreen(
+                snapshot = alarmSnapshot,
+                readiness = alarmReadiness,
+                deviceOwnerStatus = deviceOwnerStatus,
+                nowEpochSec = nowEpochSec,
+                nowEpochMs = nowEpochMs,
+                morningFocusRemainingMs = morningFocusRemainingMs,
+                themePreference = state.themePreference,
+                resolvedAppTheme = resolvedAppTheme,
+                themeSoundEnabled = state.themeEffectsSoundEnabled,
+                onSelectThemePreference = onSelectThemePreference,
+                onToggleThemeSound = onToggleThemeSound,
+                onRefreshReadiness = { viewModel.refreshAlarmReadiness() },
+                onSaveAlarm = { viewModel.saveAlarm(it) },
+                onToggleAlarm = { id, en -> viewModel.toggleAlarm(id, en) },
+                onDeleteAlarm = { viewModel.deleteAlarm(it) },
+                onSetDebugFakeSleepMode = { viewModel.setDebugFakeSleepMode(it) },
+                onTriggerDebugAlarmNow = { viewModel.triggerDebugTestAlarm(it, 0L) },
+                onTriggerDebugAlarmIn10s = { viewModel.triggerDebugTestAlarm(it, 10_000L) },
+                onCreateDebugLockedAlarm = { viewModel.createDebugLockedAlarm() },
+                onResetDebugAlarmState = { viewModel.resetDebugAlarmState() }
+            )
+        }
+        TAB_OVERVIEW -> {
             val activePlayback by viewModel.activePlayback.collectAsState()
             val evalLog by viewModel.evalLog.collectAsState()
             val notificationAccessGranted by viewModel.notificationAccessGranted.collectAsState()
@@ -403,57 +524,43 @@ private fun GuardianTabContent(
                 onToggleThemeSound = onToggleThemeSound,
                 onRequestPause = {
                     viewModel.startChallenge("pause", "15", "Pause protection 15m")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onActivateOverride = { viewModel.activateYoutubeOverride(it) },
-                onOpenYoutubeHistory = { onSelectTab(4) }
+                onOpenYoutubeHistory = { onSelectTab(TAB_YT_REELS) }
             )
         }
-        1 -> {
-            val qotdState by viewModel.qotdState.collectAsState()
-            val qotdArtwork by viewModel.qotdArtwork.collectAsState()
-            val qotdOffset by viewModel.qotdOffset.collectAsState()
-            QuoteOfTheDayScreen(
-                qotd = qotdState,
-                artwork = qotdArtwork,
-                isCarriedToday = qotdState != null && state.qotdCommittedDayNum == qotdState?.dayNum,
-                offset = qotdOffset,
-                onStepOffset = { viewModel.stepQotdOffset(it) },
-                onResetToday = { viewModel.resetQotdToToday() },
-                onToggleCarryIntoToday = { viewModel.toggleCarryIntoToday(it) }
-            )
-        }
-        2 -> {
+        TAB_BLOCKLIST -> {
             BlocklistScreen(
                 state = state,
                 onAddCustomPackage = { viewModel.addCustomPackage(it) },
                 onRequestRemovePackage = { pkg ->
                     viewModel.startChallenge("remove_package", pkg, "Remove app $pkg")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onAddDomain = { viewModel.addBlockedDomain(it) },
                 onRequestRemoveDomain = { domain ->
                     viewModel.startChallenge("remove_domain", domain, "Remove domain $domain")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onAddUrlPath = { viewModel.addBlockedUrlPath(it) },
                 onRequestRemoveUrlPath = { path ->
                     viewModel.startChallenge("remove_url_path", path, "Remove URL path $path")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onAddInstagramKeyword = { viewModel.addInstagramBlockedKeyword(it) },
                 onRequestRemoveInstagramKeyword = { word ->
                     viewModel.startChallenge("remove_instagram_keyword", word, "Remove Instagram word '$word'")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onAddInstagramProfile = { viewModel.addInstagramBlockedProfile(it) },
                 onRequestRemoveInstagramProfile = { profile ->
                     viewModel.startChallenge("remove_instagram_profile", profile, "Remove Instagram profile @$profile")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 }
             )
         }
-        3 -> {
+        TAB_CHALLENGE -> {
             val challengeArtwork by viewModel.challengeArtwork.collectAsState()
             ChallengeRunnerScreen(
                 challenge = challenge,
@@ -472,7 +579,7 @@ private fun GuardianTabContent(
                 onIssueStubProof = { viewModel.issueStubExternalProof() }
             )
         }
-        4 -> {
+        TAB_YT_REELS -> {
             val evalLog by viewModel.evalLog.collectAsState()
             val activePlayback by viewModel.activePlayback.collectAsState()
             val notificationAccessGranted by viewModel.notificationAccessGranted.collectAsState()
@@ -500,12 +607,12 @@ private fun GuardianTabContent(
                 onBlockBypassPackage = { viewModel.blockBypassPackage(it) },
                 onRequestDisableYoutubeGuard = {
                     viewModel.startChallenge("disable_youtube_guard", "", "Disable YouTube Guard")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onManualCheck = { u, t, d -> viewModel.evaluateYoutubeManual(u, t, d) }
             )
         }
-        5 -> {
+        TAB_SETUP -> {
             val deviceOwnerStatus by viewModel.deviceOwnerStatus.collectAsState()
             val setupCheck by viewModel.setupCheck.collectAsState()
             val accessibilityAccessGranted by viewModel.accessibilityAccessGranted.collectAsState()
@@ -532,41 +639,13 @@ private fun GuardianTabContent(
                 onSetProductionLockdownFactoryReset = { viewModel.setProductionLockdownFactoryReset(it) },
                 onRequestPauseProtection = {
                     viewModel.startChallenge("pause", "15", "Pause protection 15m")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onRequestReleaseDeviceOwner = {
                     viewModel.startChallenge("uninstall", "", "Release Device Owner")
-                    onSelectTab(3)
+                    onSelectTab(TAB_CHALLENGE)
                 },
                 onPrepareFastDevUninstall = { viewModel.prepareFastDevUninstall() }
-            )
-        }
-        6 -> {
-            val alarmSnapshot by viewModel.alarmSnapshot.collectAsState()
-            val alarmReadiness by viewModel.alarmReadiness.collectAsState()
-            val deviceOwnerStatus by viewModel.deviceOwnerStatus.collectAsState()
-            val morningFocusRemainingMs = if (nowEpochMs >= 0L) viewModel.morningFocusLockRemainingMs() else 0L
-            AlarmsScreen(
-                snapshot = alarmSnapshot,
-                readiness = alarmReadiness,
-                deviceOwnerStatus = deviceOwnerStatus,
-                nowEpochSec = nowEpochSec,
-                nowEpochMs = nowEpochMs,
-                morningFocusRemainingMs = morningFocusRemainingMs,
-                themePreference = state.themePreference,
-                resolvedAppTheme = resolvedAppTheme,
-                themeSoundEnabled = state.themeEffectsSoundEnabled,
-                onSelectThemePreference = onSelectThemePreference,
-                onToggleThemeSound = onToggleThemeSound,
-                onRefreshReadiness = { viewModel.refreshAlarmReadiness() },
-                onSaveAlarm = { viewModel.saveAlarm(it) },
-                onToggleAlarm = { id, en -> viewModel.toggleAlarm(id, en) },
-                onDeleteAlarm = { viewModel.deleteAlarm(it) },
-                onSetDebugFakeSleepMode = { viewModel.setDebugFakeSleepMode(it) },
-                onTriggerDebugAlarmNow = { viewModel.triggerDebugTestAlarm(it, 0L) },
-                onTriggerDebugAlarmIn10s = { viewModel.triggerDebugTestAlarm(it, 10_000L) },
-                onCreateDebugLockedAlarm = { viewModel.createDebugLockedAlarm() },
-                onResetDebugAlarmState = { viewModel.resetDebugAlarmState() }
             )
         }
     }
