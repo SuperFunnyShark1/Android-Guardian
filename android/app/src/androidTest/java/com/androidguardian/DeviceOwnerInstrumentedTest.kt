@@ -33,8 +33,6 @@ class DeviceOwnerInstrumentedTest {
             pausedUntilEpochSec = null,
             youtubeBudgetJson = "{}",
             privateDnsFilterMode = PrivateDnsFilterMode.ADULT,
-            productionLockdownDebugging = false,
-            productionLockdownFactoryReset = false,
             setupCompleted = true
         )
 

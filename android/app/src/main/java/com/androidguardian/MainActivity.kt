@@ -668,8 +668,6 @@ private fun GuardianTabContent(
                 onToggleThemeSound = onToggleThemeSound,
                 onRefreshSetupChecks = { viewModel.refreshServicePermissions() },
                 onActivateTamperGuard = { viewModel.activateTamperGuardIfVerified() },
-                onSetProductionLockdownDebugging = { viewModel.setProductionLockdownDebugging(it) },
-                onSetProductionLockdownFactoryReset = { viewModel.setProductionLockdownFactoryReset(it) },
                 onRequestUninstall = {
                     viewModel.startChallenge("uninstall", "launch_uninstaller", "Uninstall Android Guardian")
                     onSelectTab(TAB_CHALLENGE)

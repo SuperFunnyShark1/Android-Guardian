@@ -619,24 +619,6 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         return true
     }
 
-    fun setProductionLockdownDebugging(enabled: Boolean) {
-        repository.mutateState { it.copy(productionLockdownDebugging = enabled) }
-        _bannerMessage.value = if (enabled) {
-            "Production Lockdown: USB debugging restricted."
-        } else {
-            "Production Lockdown: USB debugging allowed."
-        }
-    }
-
-    fun setProductionLockdownFactoryReset(enabled: Boolean) {
-        repository.mutateState { it.copy(productionLockdownFactoryReset = enabled) }
-        _bannerMessage.value = if (enabled) {
-            "Production Lockdown: Factory reset restricted."
-        } else {
-            "Production Lockdown: Factory reset restriction cleared."
-        }
-    }
-
     fun refreshServicePermissions() {
         val app = getApplication<Application>()
         _notificationAccessGranted.value = GuardianRepository.isNotificationListenerEnabled(app)

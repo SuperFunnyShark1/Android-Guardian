@@ -27,7 +27,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,8 +69,6 @@ fun OnboardingScreen(
     onToggleThemeSound: (Boolean) -> Unit = {},
     onRefreshSetupChecks: () -> Unit = {},
     onActivateTamperGuard: () -> Unit = {},
-    onSetProductionLockdownDebugging: (Boolean) -> Unit = {},
-    onSetProductionLockdownFactoryReset: (Boolean) -> Unit = {},
     onRequestUninstall: () -> Unit = {},
     onRequestReleaseDeviceOwner: () -> Unit = {},
     onPrepareFastDevUninstall: () -> Boolean = { false }
@@ -455,60 +452,6 @@ fun OnboardingScreen(
                     ) {
                         Text("Release Device Owner (Challenge-gated)")
                     }
-                }
-            }
-        }
-
-        // Opt-In Production Lockdown Toggles (OFF by default during dev/testing)
-        Card(
-            colors = guardianCardColors(),
-            border = cardBorder,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Production Lockdown (Opt-In — OFF by default)", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Keep both OFF during development and emulator testing so ADB and recovery remain accessible.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Block USB / ADB Debugging", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "DISALLOW_DEBUGGING_FEATURES",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = state.productionLockdownDebugging,
-                        enabled = deviceOwnerStatus.isDeviceOwner,
-                        onCheckedChange = onSetProductionLockdownDebugging
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Block Factory Reset", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "DISALLOW_FACTORY_RESET",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = state.productionLockdownFactoryReset,
-                        enabled = deviceOwnerStatus.isDeviceOwner,
-                        onCheckedChange = onSetProductionLockdownFactoryReset
-                    )
                 }
             }
         }

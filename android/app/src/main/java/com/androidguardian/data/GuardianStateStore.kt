@@ -38,8 +38,6 @@ data class GuardianState(
     val pausedUntilEpochSec: Long?,
     val youtubeBudgetJson: String,
     val privateDnsFilterMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
-    val productionLockdownDebugging: Boolean = false,
-    val productionLockdownFactoryReset: Boolean = false,
     val setupCompleted: Boolean = false,
     val qotdCommittedDayNum: Long? = null,
     val themePreference: AppThemePreference = AppThemePreference.AUTO,
@@ -152,8 +150,6 @@ class GuardianStateStore(private val context: Context) {
                 pausedUntilEpochSec = if (obj.isNull("paused_until")) null else obj.optLong("paused_until"),
                 youtubeBudgetJson = obj.optString("youtube_budget_json", ytBudgetDefaultJson()),
                 privateDnsFilterMode = PrivateDnsFilterMode.fromId(obj.optString("private_dns_mode", "adult")),
-                productionLockdownDebugging = obj.optBoolean("production_lockdown_debugging", false),
-                productionLockdownFactoryReset = obj.optBoolean("production_lockdown_factory_reset", false),
                 setupCompleted = obj.optBoolean("setup_completed", false),
                 qotdCommittedDayNum = if (obj.isNull("qotd_committed_day_num") || !obj.has("qotd_committed_day_num")) null else obj.optLong("qotd_committed_day_num"),
                 themePreference = AppThemePreference.fromId(obj.optString("theme_preference", AppThemePreference.AUTO.id)),
@@ -206,8 +202,6 @@ class GuardianStateStore(private val context: Context) {
             }
             put("youtube_budget_json", enforcedState.youtubeBudgetJson)
             put("private_dns_mode", enforcedState.privateDnsFilterMode.id)
-            put("production_lockdown_debugging", enforcedState.productionLockdownDebugging)
-            put("production_lockdown_factory_reset", enforcedState.productionLockdownFactoryReset)
             put("setup_completed", enforcedState.setupCompleted)
             if (enforcedState.qotdCommittedDayNum != null) {
                 put("qotd_committed_day_num", enforcedState.qotdCommittedDayNum)
@@ -264,8 +258,6 @@ class GuardianStateStore(private val context: Context) {
             pausedUntilEpochSec = null,
             youtubeBudgetJson = ytBudgetDefaultJson(),
             privateDnsFilterMode = PrivateDnsFilterMode.ADULT,
-            productionLockdownDebugging = false,
-            productionLockdownFactoryReset = false,
             setupCompleted = false,
             qotdCommittedDayNum = null,
             themePreference = AppThemePreference.AUTO,

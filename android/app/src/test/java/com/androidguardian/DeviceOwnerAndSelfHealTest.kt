@@ -20,8 +20,6 @@ class DeviceOwnerAndSelfHealTest {
     private fun sampleState(
         pausedUntil: Long? = null,
         dnsMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
-        lockDebugging: Boolean = false,
-        lockReset: Boolean = false,
         setupCompleted: Boolean = true
     ) = GuardianState(
         blockedPackages = GuardianStateStore.PERMANENT_BLOCKED_PACKAGES,
@@ -32,8 +30,6 @@ class DeviceOwnerAndSelfHealTest {
         pausedUntilEpochSec = pausedUntil,
         youtubeBudgetJson = "{}",
         privateDnsFilterMode = dnsMode,
-        productionLockdownDebugging = lockDebugging,
-        productionLockdownFactoryReset = lockReset,
         setupCompleted = setupCompleted
     )
 
@@ -52,10 +48,10 @@ class DeviceOwnerAndSelfHealTest {
     }
 
     @Test
-    fun enforcementPlanActiveVsPausedAndOptInProductionLockdown() {
+    fun enforcementPlanActiveVsPausedKeepsDebuggingAndFactoryResetUnrestricted() {
         val now = 1_700_000_000L
 
-        // Default active protection: 4 core restrictions ON, debugging & factory reset strictly OFF
+        // Active protection: 4 core restrictions ON, debugging & factory reset always cleared
         val activePlan = DeviceOwnerPolicy.computeEnforcementPlan(sampleState(), now)
         assertTrue(activePlan.uninstallBlocked)
         assertTrue(activePlan.suspendBlockedPackages)
@@ -76,20 +72,18 @@ class DeviceOwnerAndSelfHealTest {
         assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in activePlan.userRestrictionsToClear)
         assertTrue(UserManager.DISALLOW_FACTORY_RESET in activePlan.userRestrictionsToClear)
 
-        // Adult-only DNS filter and opt-in Production Lockdown (legacy "family" migrates to ADULT)
+        // Adult-only DNS filter (legacy "family" migrates to ADULT)
         assertEquals(listOf(PrivateDnsFilterMode.ADULT), PrivateDnsFilterMode.entries)
         assertEquals(PrivateDnsFilterMode.ADULT, PrivateDnsFilterMode.fromId("family"))
-        val lockdownPlan = DeviceOwnerPolicy.computeEnforcementPlan(
-            sampleState(
-                dnsMode = PrivateDnsFilterMode.fromId("family"),
-                lockDebugging = true,
-                lockReset = true
-            ),
+        val migratedDnsPlan = DeviceOwnerPolicy.computeEnforcementPlan(
+            sampleState(dnsMode = PrivateDnsFilterMode.fromId("family")),
             now
         )
-        assertEquals("adult-filter-dns.cleanbrowsing.org", lockdownPlan.privateDnsHost)
-        assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in lockdownPlan.userRestrictionsToAdd)
-        assertTrue(UserManager.DISALLOW_FACTORY_RESET in lockdownPlan.userRestrictionsToAdd)
+        assertEquals("adult-filter-dns.cleanbrowsing.org", migratedDnsPlan.privateDnsHost)
+        assertFalse(UserManager.DISALLOW_DEBUGGING_FEATURES in migratedDnsPlan.userRestrictionsToAdd)
+        assertFalse(UserManager.DISALLOW_FACTORY_RESET in migratedDnsPlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in migratedDnsPlan.userRestrictionsToClear)
+        assertTrue(UserManager.DISALLOW_FACTORY_RESET in migratedDnsPlan.userRestrictionsToClear)
 
         // Temporarily paused (YouTube & IG Reels ONLY): Adult DNS, restrictions, blocked sites/apps NEVER pause
         val activeWithYoutube = DeviceOwnerPolicy.computeEnforcementPlan(
@@ -103,7 +97,7 @@ class DeviceOwnerAndSelfHealTest {
         assertTrue("instagram.com" in activeWithYoutube.chromeUrlBlocklist)
 
         val pausedPlan = DeviceOwnerPolicy.computeEnforcementPlan(
-            state = sampleState(pausedUntil = now + 900L, lockDebugging = true, lockReset = true),
+            state = sampleState(pausedUntil = now + 900L),
             nowEpochSec = now,
             youtubeProxyDomains = listOf("yewtu.be", "piped.video"),
             hiddenDefaultUrlPaths = listOf("store.steampowered.com/adultonly"),
@@ -114,8 +108,10 @@ class DeviceOwnerAndSelfHealTest {
         assertEquals("adult-filter-dns.cleanbrowsing.org", pausedPlan.privateDnsHost)
         assertTrue(UserManager.DISALLOW_CONFIG_PRIVATE_DNS in pausedPlan.userRestrictionsToAdd)
         assertTrue(UserManager.DISALLOW_APPS_CONTROL in pausedPlan.userRestrictionsToAdd)
-        assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in pausedPlan.userRestrictionsToAdd)
-        assertTrue(UserManager.DISALLOW_FACTORY_RESET in pausedPlan.userRestrictionsToAdd)
+        assertFalse(UserManager.DISALLOW_DEBUGGING_FEATURES in pausedPlan.userRestrictionsToAdd)
+        assertFalse(UserManager.DISALLOW_FACTORY_RESET in pausedPlan.userRestrictionsToAdd)
+        assertTrue(UserManager.DISALLOW_DEBUGGING_FEATURES in pausedPlan.userRestrictionsToClear)
+        assertTrue(UserManager.DISALLOW_FACTORY_RESET in pausedPlan.userRestrictionsToClear)
         // Blocked user domains & hidden paths stay enforced; YouTube proxies & Morning Focus domains pause
         assertTrue("tiktok.com" in pausedPlan.chromeUrlBlocklist)
         assertTrue("www.reddit.com" in pausedPlan.chromeUrlBlocklist)

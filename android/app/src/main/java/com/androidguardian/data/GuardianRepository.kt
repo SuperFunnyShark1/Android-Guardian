@@ -628,8 +628,6 @@ class GuardianRepository private constructor(private val appContext: Context) {
         mutateState {
             it.copy(
                 setupCompleted = false,
-                productionLockdownDebugging = false,
-                productionLockdownFactoryReset = false,
                 postWakeupBlockUntilEpochMs = null,
                 alarmStateMirrorJson = null
             )
@@ -659,8 +657,6 @@ class GuardianRepository private constructor(private val appContext: Context) {
             it.copy(
                 setupCompleted = false,
                 pausedUntilEpochSec = pauseUntil,
-                productionLockdownDebugging = false,
-                productionLockdownFactoryReset = false,
                 postWakeupBlockUntilEpochMs = null,
                 alarmStateMirrorJson = null
             )
@@ -684,8 +680,6 @@ class GuardianRepository private constructor(private val appContext: Context) {
                 current.youtubeGuardEnabled != updated.youtubeGuardEnabled ||
                 current.pausedUntilEpochSec != updated.pausedUntilEpochSec ||
                 current.privateDnsFilterMode != updated.privateDnsFilterMode ||
-                current.productionLockdownDebugging != updated.productionLockdownDebugging ||
-                current.productionLockdownFactoryReset != updated.productionLockdownFactoryReset ||
                 current.setupCompleted != updated.setupCompleted
             store.save(updated)
             _state.value = updated

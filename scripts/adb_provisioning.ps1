@@ -1,0 +1,260 @@
+﻿param(
+    [switch]$GrantWriteSecure,
+    [switch]$SetDeviceOwner,
+    [switch]$RemoveActiveAdmin,
+    [switch]$StatusOnly
+)
+
+$ErrorActionPreference = "Stop"
+
+$PackageName = "com.androidguardian"
+$AdminComponent = "$PackageName/.service.GuardianDeviceAdminReceiver"
+
+Write-Host "==============================================" -ForegroundColor Cyan
+Write-Host "  Android Guardian - ADB Provisioning Tool    " -ForegroundColor Cyan
+Write-Host "==============================================" -ForegroundColor Cyan
+Write-Host ""
+
+# 1. Locate adb.exe
+$SdkRoot = if ($env:ANDROID_HOME) {
+    $env:ANDROID_HOME
+} elseif ($env:ANDROID_SDK_ROOT) {
+    $env:ANDROID_SDK_ROOT
+} else {
+    Join-Path $env:LOCALAPPDATA "Android\Sdk"
+}
+
+$Adb = Join-Path $SdkRoot "platform-tools\adb.exe"
+if (-not (Test-Path $Adb)) {
+    $adbCmd = Get-Command adb -ErrorAction SilentlyContinue
+    if ($adbCmd) {
+        $Adb = $adbCmd.Source
+    } else {
+        Write-Host "ERROR: adb.exe not found at '$Adb' or on PATH." -ForegroundColor Red
+        Write-Host "Install Android SDK Platform-Tools in Android Studio first." -ForegroundColor Yellow
+        exit 2
+    }
+}
+
+# 2. Detect connected physical Android phone (ignoring emulators)
+Write-Host "Looking for your physical phone over USB..." -ForegroundColor White
+$rawDevices = & $Adb devices -l 2>&1
+$physicalReady = @()
+$physicalUnauthorized = @()
+$physicalOffline = @()
+
+foreach ($line in $rawDevices) {
+    $trimmed = $line.ToString().Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed) -or
+        $trimmed -like "List of devices*" -or
+        $trimmed -like "*daemon*") {
+        continue
+    }
+
+    $parts = $trimmed -split "\s+"
+    if ($parts.Count -lt 2) { continue }
+
+    $serial = $parts[0]
+    $state = $parts[1]
+
+    # Ignore Android Studio emulators
+    if ($serial -like "emulator-*") { continue }
+
+    $model = ""
+    if ($trimmed -match "model:(\S+)") {
+        $model = $Matches[1]
+    }
+    $entry = [PSCustomObject]@{
+        Serial = $serial
+        State  = $state
+        Model  = if ($model) { $model } else { "Android Phone" }
+    }
+
+    switch ($state) {
+        "device"       { $physicalReady += $entry }
+        "unauthorized" { $physicalUnauthorized += $entry }
+        "offline"      { $physicalOffline += $entry }
+    }
+}
+
+if ($physicalReady.Count -eq 0) {
+    if ($physicalUnauthorized.Count -gt 0) {
+        $u = $physicalUnauthorized[0]
+        Write-Host "Phone detected ($($u.Serial)), but USB Debugging is UNAUTHORIZED." -ForegroundColor Yellow
+        Write-Host "Unlock your phone and tap 'Allow' on the 'Allow USB debugging?' prompt, then run this again." -ForegroundColor Yellow
+        exit 1
+    }
+    if ($physicalOffline.Count -gt 0) {
+        $o = $physicalOffline[0]
+        Write-Host "Phone detected ($($o.Serial)), but it is OFFLINE." -ForegroundColor Yellow
+        Write-Host "Unplug and reconnect the USB cable, then run this again." -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host "No physical Android phone detected over USB." -ForegroundColor Red
+    Write-Host "Make sure your phone is plugged in via USB and USB Debugging is enabled in Developer Options." -ForegroundColor Yellow
+    exit 1
+}
+
+$target = $physicalReady[0]
+if ($physicalReady.Count -gt 1) {
+    Write-Host "Multiple physical devices found; selecting the first one:" -ForegroundColor Yellow
+    foreach ($d in $physicalReady) {
+        Write-Host "  - $($d.Model) ($($d.Serial))"
+    }
+}
+Write-Host "Connected: $($target.Model) (Serial: $($target.Serial))" -ForegroundColor Green
+
+# 3. Verify Android Guardian is installed on the phone
+$pkgCheck = (& $Adb -s $target.Serial shell pm path $PackageName 2>&1) -join "`n"
+if ($LASTEXITCODE -ne 0 -or $pkgCheck -notmatch "package:") {
+    Write-Host ""
+    Write-Host "ERROR: $PackageName is not installed on $($target.Model)." -ForegroundColor Red
+    Write-Host "Run Install_to_Phone.bat first, then run ADB_Provisioning.bat." -ForegroundColor Yellow
+    exit 1
+}
+
+function Show-ProvisioningStatus {
+    param([string]$Serial)
+
+    $permDump = (& $Adb -s $Serial shell dumpsys package $PackageName 2>&1) -join "`n"
+    $hasWriteSecure = $permDump -match "android\.permission\.WRITE_SECURE_SETTINGS:\s*granted=true"
+
+    $dpmDump = (& $Adb -s $Serial shell dumpsys device_policy 2>&1) -join "`n"
+    $isDeviceOwner = $dpmDump -match "Device Owner:[\s\S]{0,400}$([regex]::Escape($PackageName))"
+
+    Write-Host ""
+    Write-Host "Current Status on $($target.Model):" -ForegroundColor Cyan
+    if ($hasWriteSecure) {
+        Write-Host "  WRITE_SECURE_SETTINGS (Accessibility Self-Heal): GRANTED" -ForegroundColor Green
+    } else {
+        Write-Host "  WRITE_SECURE_SETTINGS (Accessibility Self-Heal): Not granted" -ForegroundColor Yellow
+    }
+    if ($isDeviceOwner) {
+        Write-Host "  Device Owner (OS-Level Lock)                   : ACTIVE" -ForegroundColor Green
+    } else {
+        Write-Host "  Device Owner (OS-Level Lock)                   : Not active (Standard mode)" -ForegroundColor Yellow
+    }
+}
+
+function Invoke-GrantWriteSecure {
+    param([string]$Serial)
+
+    Write-Host ""
+    Write-Host "Running: adb -s $Serial shell pm grant $PackageName android.permission.WRITE_SECURE_SETTINGS" -ForegroundColor DarkGray
+    $out = (& $Adb -s $Serial shell pm grant $PackageName android.permission.WRITE_SECURE_SETTINGS 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "SUCCESS: WRITE_SECURE_SETTINGS granted! Accessibility Self-Heal is now enabled." -ForegroundColor Green
+    } else {
+        Write-Host "FAILED (exit code $LASTEXITCODE):" -ForegroundColor Red
+        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor Red }
+    }
+}
+
+function Invoke-SetDeviceOwner {
+    param(
+        [string]$Serial,
+        [switch]$SkipConfirm
+    )
+
+    if (-not $SkipConfirm) {
+        Write-Host ""
+        Write-Host "NOTE: Setting Device Owner requires temporarily removing Google/Samsung accounts" -ForegroundColor Yellow
+        Write-Host "      from your phone (Settings -> Accounts and backup -> Manage accounts)." -ForegroundColor Yellow
+        Write-Host "      You can sign back into your accounts right after it succeeds." -ForegroundColor Yellow
+        $confirm = Read-Host "Proceed with setting Device Owner? (Y/N)"
+        if ($confirm -notmatch "^[Yy]") {
+            Write-Host "Cancelled." -ForegroundColor DarkGray
+            return
+        }
+    }
+
+    Write-Host ""
+    Write-Host "Running: adb -s $Serial shell dpm set-device-owner $AdminComponent" -ForegroundColor DarkGray
+    $out = (& $Adb -s $Serial shell dpm set-device-owner $AdminComponent 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $out -notmatch "Error|Exception|Not allowed") {
+        Write-Host "SUCCESS: Device Owner is now active!" -ForegroundColor Green
+        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor DarkGray }
+    } else {
+        Write-Host "FAILED to set Device Owner:" -ForegroundColor Red
+        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor Red }
+        if ($out -match "accounts on the device|already several users") {
+            Write-Host ""
+            Write-Host "TIP: Remove all accounts under Settings -> Accounts and backup -> Manage accounts" -ForegroundColor Yellow
+            Write-Host "     (and any Work Profile / Secure Folder / Dual Messenger users), then try again." -ForegroundColor Yellow
+        }
+    }
+}
+
+function Invoke-RemoveActiveAdmin {
+    param(
+        [string]$Serial,
+        [switch]$SkipConfirm
+    )
+
+    if (-not $SkipConfirm) {
+        Write-Host ""
+        Write-Host "NOTE: Debug Recovery Only — requires a debug build (android:testOnly=true)." -ForegroundColor Yellow
+        $confirm = Read-Host "Remove active Device Admin / Device Owner via ADB? (Y/N)"
+        if ($confirm -notmatch "^[Yy]") {
+            Write-Host "Cancelled." -ForegroundColor DarkGray
+            return
+        }
+    }
+
+    Write-Host ""
+    Write-Host "Running: adb -s $Serial shell dpm remove-active-admin $AdminComponent" -ForegroundColor DarkGray
+    $out = (& $Adb -s $Serial shell dpm remove-active-admin $AdminComponent 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $out -notmatch "Error|Exception|Not allowed") {
+        Write-Host "SUCCESS: Active admin removed." -ForegroundColor Green
+        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor DarkGray }
+    } else {
+        Write-Host "FAILED to remove active admin:" -ForegroundColor Red
+        if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Host $out -ForegroundColor Red }
+    }
+}
+
+# Non-interactive CLI mode if any switch was passed
+if ($StatusOnly -or $GrantWriteSecure -or $SetDeviceOwner -or $RemoveActiveAdmin) {
+    if ($GrantWriteSecure) { Invoke-GrantWriteSecure -Serial $target.Serial }
+    if ($SetDeviceOwner) { Invoke-SetDeviceOwner -Serial $target.Serial -SkipConfirm }
+    if ($RemoveActiveAdmin) { Invoke-RemoveActiveAdmin -Serial $target.Serial -SkipConfirm }
+    Show-ProvisioningStatus -Serial $target.Serial
+    exit 0
+}
+
+# Interactive Menu
+while ($true) {
+    Show-ProvisioningStatus -Serial $target.Serial
+    Write-Host ""
+    Write-Host "Choose an ADB Provisioning Command:" -ForegroundColor White
+    Write-Host "  [1] Grant WRITE_SECURE_SETTINGS (Accessibility Self-Heal — Recommended)" -ForegroundColor Green
+    Write-Host "  [2] Set Device Owner (OS-Level Lock — remove accounts first)" -ForegroundColor Cyan
+    Write-Host "  [3] Run Both [1] and [2]" -ForegroundColor Cyan
+    Write-Host "  [4] Debug Recovery Only: Remove Active Admin (requires testOnly debug build)" -ForegroundColor Yellow
+    Write-Host "  [5] Refresh Status" -ForegroundColor Gray
+    Write-Host "  [0] Exit" -ForegroundColor Gray
+    Write-Host ""
+
+    $choice = (Read-Host "Enter option [0-5]").Trim()
+    switch ($choice) {
+        "1" { Invoke-GrantWriteSecure -Serial $target.Serial }
+        "2" { Invoke-SetDeviceOwner -Serial $target.Serial }
+        "3" {
+            Invoke-GrantWriteSecure -Serial $target.Serial
+            Invoke-SetDeviceOwner -Serial $target.Serial
+        }
+        "4" { Invoke-RemoveActiveAdmin -Serial $target.Serial }
+        "5" { continue }
+        "0" {
+            Write-Host "Done." -ForegroundColor Green
+            break
+        }
+        default {
+            Write-Host "Invalid option '$choice'. Please choose 0 through 5." -ForegroundColor Red
+        }
+    }
+
+    if ($choice -eq "0") { break }
+}
+
+exit 0

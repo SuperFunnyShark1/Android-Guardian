@@ -94,17 +94,9 @@ object DeviceOwnerPolicy {
             toClear.add(UserManager.DISALLOW_APPS_CONTROL)
         }
 
-        if (state.productionLockdownDebugging) {
-            toAdd.add(UserManager.DISALLOW_DEBUGGING_FEATURES)
-        } else {
-            toClear.add(UserManager.DISALLOW_DEBUGGING_FEATURES)
-        }
-
-        if (state.productionLockdownFactoryReset) {
-            toAdd.add(UserManager.DISALLOW_FACTORY_RESET)
-        } else {
-            toClear.add(UserManager.DISALLOW_FACTORY_RESET)
-        }
+        // Always keep USB debugging and factory reset unrestricted (Production Lockdown removed).
+        toClear.add(UserManager.DISALLOW_DEBUGGING_FEATURES)
+        toClear.add(UserManager.DISALLOW_FACTORY_RESET)
 
         val effectiveProxies = if (effectiveYoutubeGuard) youtubeProxyDomains else emptyList()
         val extraMorningDomains = if (effectiveMorningFocus) {
