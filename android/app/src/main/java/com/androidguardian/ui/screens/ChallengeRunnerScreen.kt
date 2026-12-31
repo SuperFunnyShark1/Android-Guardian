@@ -63,6 +63,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.androidguardian.challenge.ClozeChallengeHelper
 import com.androidguardian.challenge.InAppSpeechController
+import com.androidguardian.challenge.SpeechEnginePreference
 import com.androidguardian.challenge.SpeechRecognitionHelper
 import com.androidguardian.alarm.challenge.photo.PhotoChallengeCatalog
 import com.androidguardian.alarm.challenge.photo.VerifierStatus
@@ -480,6 +481,20 @@ fun ChallengeRunnerScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = ChEmber
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = speechUiState.preferredEngine == SpeechEnginePreference.OFFLINE,
+                        enabled = !speechUiState.isListening,
+                        onClick = { speechController.setPreferredEngine(SpeechEnginePreference.OFFLINE) },
+                        label = { Text("Offline (On-Device)") }
+                    )
+                    FilterChip(
+                        selected = speechUiState.preferredEngine == SpeechEnginePreference.ONLINE,
+                        enabled = !speechUiState.isListening,
+                        onClick = { speechController.setPreferredEngine(SpeechEnginePreference.ONLINE) },
+                        label = { Text("Online") }
+                    )
+                }
                 Button(
                     onClick = {
                         if (speechUiState.isListening) {

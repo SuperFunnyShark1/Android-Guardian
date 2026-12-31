@@ -43,6 +43,7 @@ class GuardianAccessibilityService : AccessibilityService() {
     private lateinit var repository: GuardianRepository
     private lateinit var selectors: ReelsSelectors
     private lateinit var reelsTracker: ReelsScrollTracker
+    private val sharedReelPass = SharedReelPassPolicy()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val redirectingInstagramHome = AtomicBoolean(false)
     private var closingShieldView: View? = null
@@ -150,6 +151,9 @@ class GuardianAccessibilityService : AccessibilityService() {
         if (isInstagram && redirectingInstagramHome.get()) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (!isInstagram) {
+                sharedReelPass.onForegroundPackageChanged(pkg, selectors.packageName, nowMs)
+            }
             if (morningLockActive && MorningFocusLockManager.isPackageBlockedByMorningLock(
                     packageName = pkg,
                     bypassAutoBlockedPackages = repository.youtubeBypassScan.value.autoBlockedPackages,
@@ -174,6 +178,9 @@ class GuardianAccessibilityService : AccessibilityService() {
                 if (checkAndBlockPackageInstaller(event, state, nowSec)) return
             } else if (isInstagram) {
                 val windowRoot = findInstagramWindowRoot(event)
+                if (isInstagramDirectMessageScreen(windowRoot)) {
+                    sharedReelPass.onInstagramDirectMessageVisible(nowMs)
+                }
                 if (!isPaused && checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
                 if (!checkAndBlockInstagramContent(event, state, nowMs, immediate = true)) {
                     scheduleInstagramRechecks(350L)
@@ -213,6 +220,10 @@ class GuardianAccessibilityService : AccessibilityService() {
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                 if (isInstagram) {
+                    val windowRoot = findInstagramWindowRoot(event)
+                    if (isInstagramDirectMessageScreen(windowRoot)) {
+                        sharedReelPass.onInstagramDirectMessageVisible(nowMs)
+                    }
                     if (checkClickedInstagramSearchRow(event, state, nowMs)) return
                     scheduleInstagramRechecks(220L, 650L)
                 }
@@ -224,11 +235,22 @@ class GuardianAccessibilityService : AccessibilityService() {
                     if (checkAndBlockPackageInstaller(event, state, nowSec)) return
                 } else if (isInstagram) {
                     val windowRoot = findInstagramWindowRoot(event)
+                    if (isInstagramDirectMessageScreen(windowRoot)) {
+                        sharedReelPass.onInstagramDirectMessageVisible(nowMs)
+                    }
+                    val inReels = isInReelsViewer(windowRoot, event.source)
+                    if (!inReels) {
+                        sharedReelPass.onLeftReelsViewer()
+                    }
                     if (!isPaused && checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
                     if (checkAndBlockInstagramContent(event, state, nowMs, immediate = false)) return
-                    if (!isPaused && isInReelsViewer(windowRoot, event.source)) {
+                    if (!isPaused && inReels) {
                         val viewId = event.source?.viewIdResourceName
-                        val sig = extractReelSignature(event.source)
+                        val sig = extractReelSignature(event.source) ?: extractReelSignature(windowRoot)
+                        val reelsTabSelected = isInstagramReelsTabSelected(windowRoot)
+                        if (sharedReelPass.isScrollCoveredByPass(reelsTabSelected, sig, nowMs)) {
+                            return
+                        }
                         when (val d = reelsTracker.onScrollEvent(pkg, viewId, sig, nowMs)) {
                             is ReelsDecision.Counted -> {
                                 repository.updateReelsWindow(d.countInWindow, d.windowStartedAtEpochSec)
@@ -740,8 +762,15 @@ class GuardianAccessibilityService : AccessibilityService() {
         nowSec: Long
     ): Boolean {
         if (windowRoot == null) return false
-        if (!state.reelsStatusAt(nowSec).limitReached) return false
         if (!isInReelsViewer(windowRoot, null)) return false
+        val reelsTabSelected = isInstagramReelsTabSelected(windowRoot)
+        val currentSig = extractReelSignature(windowRoot)
+        // Allow watching a single shared Reel opened via external link (e.g. WhatsApp)
+        // or from an Instagram Direct Message, even when the 40/6h Reels cap is reached.
+        if (sharedReelPass.shouldAllowReelsViewer(reelsTabSelected, currentSig, nowMs)) {
+            return false
+        }
+        if (!state.reelsStatusAt(nowSec).limitReached) return false
         if (redirectingInstagramHome.get() || (nowMs - lastInstagramRedirectMs < INSTAGRAM_REDIRECT_COOLDOWN_MS)) {
             return true
         }
@@ -755,6 +784,21 @@ class GuardianAccessibilityService : AccessibilityService() {
             nowMs = nowMs
         )
         return true
+    }
+
+    private fun isInstagramReelsTabSelected(windowRoot: AccessibilityNodeInfo?): Boolean {
+        if (windowRoot == null) return false
+        val reelsTab = findInstagramReelsTab(windowRoot) ?: return false
+        return isInstagramTabSelected(reelsTab)
+    }
+
+    private fun isInstagramDirectMessageScreen(windowRoot: AccessibilityNodeInfo?): Boolean {
+        if (windowRoot == null) return false
+        for (dmId in INSTAGRAM_DM_VIEW_IDS) {
+            val nodes = runCatching { windowRoot.findAccessibilityNodeInfosByViewId(dmId) }.getOrNull() ?: continue
+            if (nodes.any { isVisibleOnScreen(it) }) return true
+        }
+        return false
     }
 
     private fun isInReelsViewer(
@@ -1834,6 +1878,17 @@ class GuardianAccessibilityService : AccessibilityService() {
             "com.instagram.android:id/row_thread_composer_edittext",
             "com.instagram.android:id/layout_comment_thread_edittext",
             "com.instagram.android:id/caption_edit_text"
+        )
+
+        private val INSTAGRAM_DM_VIEW_IDS = listOf(
+            "com.instagram.android:id/row_thread_composer_edittext",
+            "com.instagram.android:id/message_list",
+            "com.instagram.android:id/direct_thread_header",
+            "com.instagram.android:id/direct_thread_title",
+            "com.instagram.android:id/thread_title",
+            "com.instagram.android:id/direct_private_share_message_view",
+            "com.instagram.android:id/row_inbox_container",
+            "com.instagram.android:id/inbox_refreshable_thread_list_recyclerview"
         )
 
         private val INSTAGRAM_TOOLBAR_GENERIC_IDS = setOf(

@@ -114,3 +114,148 @@ class ReelsScrollTracker(
         }
     }
 }
+
+/**
+ * Pure JVM-testable single-Reel pass for Instagram Reels opened via an external
+ * link (e.g., WhatsApp / Messages / browser) or from an Instagram Direct Message.
+ *
+ * Allows watching the single shared Reel even when the 40/6h Reels cap is reached,
+ * and immediately expires the pass if the user swipes to a different Reel, taps
+ * the main Reels tab, or leaves the Reels viewer.
+ */
+class SharedReelPassPolicy(
+    private val entryWindowMs: Long = DEFAULT_ENTRY_WINDOW_MS
+) {
+    private var lastExternalAppAtMs: Long = Long.MIN_VALUE
+    private var lastInstagramDmAtMs: Long = Long.MIN_VALUE
+    private var passActive: Boolean = false
+    private var passGrantedAtMs: Long = Long.MIN_VALUE
+    private var allowedSignature: String? = null
+
+    fun onForegroundPackageChanged(packageName: String, instagramPackage: String, nowMs: Long) {
+        if (packageName == instagramPackage) return
+        // Exiting Instagram clears any previously active pass
+        clearPass()
+        if (!isIgnoredTransitionPackage(packageName)) {
+            lastExternalAppAtMs = nowMs
+        }
+    }
+
+    fun onInstagramDirectMessageVisible(nowMs: Long) {
+        lastInstagramDmAtMs = nowMs
+        if (passActive) {
+            clearPass()
+        }
+    }
+
+    fun onLeftReelsViewer() {
+        clearPass()
+    }
+
+    /**
+     * Called when Instagram's Reels viewer is visible. Returns true if the current
+     * Reel is covered by an active single-Reel shared pass (link or DM).
+     */
+    fun shouldAllowReelsViewer(
+        isReelsTabSelected: Boolean,
+        currentSignature: String?,
+        nowMs: Long
+    ): Boolean {
+        // Selecting the bottom Reels tab is never a shared single-Reel link/DM
+        if (isReelsTabSelected) {
+            clearPass()
+            return false
+        }
+
+        val normSig = currentSignature?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (!passActive) {
+            val fromExternal = lastExternalAppAtMs != Long.MIN_VALUE &&
+                nowMs >= lastExternalAppAtMs &&
+                (nowMs - lastExternalAppAtMs) <= entryWindowMs
+            val fromDm = lastInstagramDmAtMs != Long.MIN_VALUE &&
+                nowMs >= lastInstagramDmAtMs &&
+                (nowMs - lastInstagramDmAtMs) <= entryWindowMs
+            if (fromExternal || fromDm) {
+                passActive = true
+                passGrantedAtMs = nowMs
+                allowedSignature = normSig
+                // Consume entry triggers so re-entering later requires a fresh link/DM
+                lastExternalAppAtMs = Long.MIN_VALUE
+                lastInstagramDmAtMs = Long.MIN_VALUE
+                return true
+            }
+            return false
+        }
+
+        // Pass is active: bind to the first observed Reel signature
+        if (allowedSignature == null && normSig != null) {
+            allowedSignature = normSig
+            return true
+        }
+        if (normSig != null && allowedSignature != null && normSig != allowedSignature) {
+            // User swiped to a different Reel — revoke pass so normal limit applies
+            clearPass()
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Called on scroll events inside Reels. Returns true if this event is still on
+     * the single shared Reel (so it should not be counted or blocked); returns false
+     * as soon as the user scrolls to a different Reel.
+     */
+    fun isScrollCoveredByPass(
+        isReelsTabSelected: Boolean,
+        reelSignature: String?,
+        nowMs: Long
+    ): Boolean {
+        if (isReelsTabSelected) {
+            clearPass()
+            return false
+        }
+        if (!passActive) {
+            // Check if pass can be initialized from a fresh external/DM transition
+            return shouldAllowReelsViewer(isReelsTabSelected = false, currentSignature = reelSignature, nowMs = nowMs)
+        }
+        val normSig = reelSignature?.trim()?.takeIf { it.isNotEmpty() }
+        if (allowedSignature == null && normSig != null) {
+            allowedSignature = normSig
+            return true
+        }
+        if (normSig != null && allowedSignature != null && normSig != allowedSignature) {
+            clearPass()
+            return false
+        }
+        // If user scrolls after initial settle without signature match, allow only while signature stays same
+        return normSig == null && (nowMs - passGrantedAtMs) <= INITIAL_SETTLE_GRACE_MS
+    }
+
+    fun isPassActive(): Boolean = passActive
+
+    private fun clearPass() {
+        passActive = false
+        passGrantedAtMs = Long.MIN_VALUE
+        allowedSignature = null
+    }
+
+    companion object {
+        const val DEFAULT_ENTRY_WINDOW_MS = 8_000L
+        private const val INITIAL_SETTLE_GRACE_MS = 2_500L
+
+        fun isIgnoredTransitionPackage(pkg: String): Boolean {
+            val lower = pkg.lowercase()
+            return lower == "com.androidguardian" ||
+                lower == "com.android.systemui" ||
+                lower == "android" ||
+                lower.contains("launcher") ||
+                lower.contains("trebuchet") ||
+                lower == "com.sec.android.app.launcher" ||
+                lower == "com.google.android.apps.nexuslauncher" ||
+                lower.contains("inputmethod") ||
+                lower.contains("keyboard") ||
+                lower == "com.samsung.android.honeyboard"
+        }
+    }
+}

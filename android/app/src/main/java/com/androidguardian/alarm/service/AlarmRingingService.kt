@@ -293,15 +293,18 @@ class AlarmRingingService : Service() {
                 )
             )
         }
-        // Ensure STREAM_ALARM is at least moderately audible so 4-Sound Order cues can be heard
+        // Set STREAM_ALARM to the minimum audible level (1 step above mute) so
+        // 4-Sound Order cues start quietly instead of blasting at alarm volume.
         audioManager?.let { am ->
             runCatching {
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-                val curVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
-                val floor = (maxVol / 3).coerceIn(1, maxVol)
-                if (curVol < floor) {
-                    am.setStreamVolume(AudioManager.STREAM_ALARM, floor, 0)
+                val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    am.getStreamMinVolume(AudioManager.STREAM_ALARM)
+                } else {
+                    0
                 }
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                val targetMinAudible = maxOf(1, minVol).coerceAtMost(maxVol.coerceAtLeast(1))
+                am.setStreamVolume(AudioManager.STREAM_ALARM, targetMinAudible, 0)
             }
         }
         stopAlarmAudioAndVibrationOnly()

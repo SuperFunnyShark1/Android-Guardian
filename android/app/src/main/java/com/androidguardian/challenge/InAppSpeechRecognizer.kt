@@ -22,6 +22,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
+enum class SpeechEnginePreference {
+    OFFLINE,
+    ONLINE
+}
+
 data class SpeechAvailability(
     val onDeviceAvailable: Boolean,
     val standardAvailable: Boolean,
@@ -37,6 +42,7 @@ data class SpeechListenUiState(
     val liveTranscript: String = "",
     /** Normalized 0f..1f microphone volume level derived from onRmsChanged. */
     val micLevel: Float = 0f,
+    val preferredEngine: SpeechEnginePreference = SpeechEnginePreference.OFFLINE,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val needsModelDownload: Boolean = false
@@ -80,11 +86,11 @@ object SpeechRecognitionHelper {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Locale.US.toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            // Generous silence thresholds so breathing pauses or softer voices on
-            // long quotes do not cut off mid-sentence.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5_000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 4_000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 8_000L)
+            // Balanced silence thresholds: long enough for natural breaths on big quotes,
+            // short enough to avoid over-capturing background room noise.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3_500L)
             if (preferOffline) {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
@@ -129,14 +135,11 @@ object SpeechRecognitionHelper {
 }
 
 /**
- * In-app continuous SpeechRecognizer wrapper designed for accents and long quotes:
+ * In-app continuous SpeechRecognizer wrapper tuned for accents and long quotes:
  * - Avoids the external Google Voice Search popup ("Voice search isn't available").
- * - Prefers higher-accuracy standard/online recognition when internet is available
- *   (much stronger for accents), falling back seamlessly to Android 12+ on-device
- *   offline recognition when offline or on network error.
- * - Accumulates multiple bursts across breathing pauses on long quotes until the
- *   user taps "Done Speaking — Verify".
- * - Publishes live RMS microphone level so the user can see voice pickup clearly.
+ * - Lets the user pick Offline (On-Device) vs Online, with automatic fallback.
+ * - Uses balanced silence timeouts + boundary deduplication + silent-burst cap
+ *   so long quotes don't cut off early without over-capturing background noise.
  */
 class InAppSpeechController(
     context: Context,
@@ -151,12 +154,19 @@ class InAppSpeechController(
     private var sessionStartMs: Long = 0L
     private var usingOnDevice: Boolean = false
     private var attemptedFallback: Boolean = false
-    private val committedParts = mutableListOf<String>()
+    private var consecutiveSilentBursts: Int = 0
+    private val committedWords = mutableListOf<String>()
     private var currentPartial: String = ""
     private var restartRunnable: Runnable? = null
 
     private val _uiState = MutableStateFlow(SpeechListenUiState())
     val uiState: StateFlow<SpeechListenUiState> = _uiState.asStateFlow()
+
+    fun setPreferredEngine(pref: SpeechEnginePreference) {
+        mainHandler.post {
+            _uiState.value = _uiState.value.copy(preferredEngine = pref)
+        }
+    }
 
     fun hasMicrophonePermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -168,30 +178,32 @@ class InAppSpeechController(
         mainHandler.post {
             onInteraction()
             if (!hasMicrophonePermission()) {
-                _uiState.value = SpeechListenUiState(
+                _uiState.value = _uiState.value.copy(
                     isListening = false,
                     errorMessage = "Microphone permission is required to speak the quote."
                 )
                 return@post
             }
             clearPendingRestart()
-            committedParts.clear()
+            committedWords.clear()
             currentPartial = ""
+            consecutiveSilentBursts = 0
             sessionActive = true
             finalizing = false
             attemptedFallback = false
             sessionStartMs = System.currentTimeMillis()
 
             val avail = SpeechRecognitionHelper.checkAvailability(appContext)
-            val online = SpeechRecognitionHelper.hasValidatedInternet(appContext)
+            val pref = _uiState.value.preferredEngine
+            val preferOnline = pref == SpeechEnginePreference.ONLINE && SpeechRecognitionHelper.hasValidatedInternet(appContext)
             when {
-                // When internet is available, standard cloud recognizer is far more accurate for accents
-                online && avail.standardAvailable -> startBurst(useOnDevice = false, preferOffline = false)
-                avail.onDeviceAvailable -> startBurst(useOnDevice = true, preferOffline = true)
+                preferOnline && avail.standardAvailable -> startBurst(useOnDevice = false, preferOffline = false)
+                !preferOnline && avail.onDeviceAvailable -> startBurst(useOnDevice = true, preferOffline = true)
                 avail.standardAvailable -> startBurst(useOnDevice = false, preferOffline = false)
+                avail.onDeviceAvailable -> startBurst(useOnDevice = true, preferOffline = true)
                 else -> {
                     sessionActive = false
-                    _uiState.value = SpeechListenUiState(
+                    _uiState.value = _uiState.value.copy(
                         isListening = false,
                         errorMessage = "No speech recognition engine found. Open Voice Input settings and enable 'Speech Recognition and Synthesis from Google', or use Skip Mic.",
                         needsModelDownload = true
@@ -216,14 +228,13 @@ class InAppSpeechController(
                     statusMessage = "Finalizing & verifying speech..."
                 )
                 runCatching { recognizer?.stopListening() }
-                // Safety fallback if the recognizer does not fire onResults within 1.5s
                 val fallback = Runnable {
                     if (finalizing) {
                         submitAccumulatedLocked()
                     }
                 }
                 restartRunnable = fallback
-                mainHandler.postDelayed(fallback, 1_500L)
+                mainHandler.postDelayed(fallback, 1_200L)
             } else {
                 submitAccumulatedLocked()
             }
@@ -235,10 +246,11 @@ class InAppSpeechController(
             clearPendingRestart()
             sessionActive = false
             finalizing = false
-            committedParts.clear()
+            committedWords.clear()
             currentPartial = ""
+            consecutiveSilentBursts = 0
             destroyRecognizerLocked()
-            _uiState.value = SpeechListenUiState()
+            _uiState.value = SpeechListenUiState(preferredEngine = _uiState.value.preferredEngine)
         }
     }
 
@@ -256,25 +268,59 @@ class InAppSpeechController(
         restartRunnable = null
     }
 
-    private fun combinedTranscriptLocked(): String {
-        val parts = if (currentPartial.isNotBlank()) {
-            committedParts + currentPartial.trim()
-        } else {
-            committedParts.toList()
+    /**
+     * Appends recognized words while deduplicating up to 3 overlapping boundary words
+     * across consecutive bursts so continuous recording never doubles words.
+     */
+    private fun appendSegmentDedupedLocked(segment: String) {
+        val newWords = segment.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (newWords.isEmpty()) return
+        val maxOverlap = minOf(3, committedWords.size, newWords.size)
+        var overlap = 0
+        for (k in maxOverlap downTo 1) {
+            var matches = true
+            for (i in 0 until k) {
+                val a = committedWords[committedWords.size - k + i].lowercase()
+                val b = newWords[i].lowercase()
+                if (a != b) {
+                    matches = false
+                    break
+                }
+            }
+            if (matches) {
+                overlap = k
+                break
+            }
         }
-        return parts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        for (i in overlap until newWords.size) {
+            committedWords.add(newWords[i])
+        }
+    }
+
+    private fun combinedTranscriptLocked(): String {
+        val base = committedWords.joinToString(" ")
+        val partial = currentPartial.trim()
+        return when {
+            base.isEmpty() -> partial
+            partial.isEmpty() -> base
+            else -> "$base $partial"
+        }.trim()
     }
 
     private fun submitAccumulatedLocked() {
         clearPendingRestart()
         finalizing = false
         sessionActive = false
-        val transcript = combinedTranscriptLocked()
+        if (currentPartial.isNotBlank()) {
+            appendSegmentDedupedLocked(currentPartial)
+            currentPartial = ""
+        }
+        val transcript = committedWords.joinToString(" ").trim()
         val duration = (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(1000L)
         destroyRecognizerLocked()
-        committedParts.clear()
-        currentPartial = ""
-        _uiState.value = SpeechListenUiState(
+        committedWords.clear()
+        consecutiveSilentBursts = 0
+        _uiState.value = _uiState.value.copy(
             isListening = false,
             liveTranscript = transcript,
             micLevel = 0f,
@@ -286,7 +332,7 @@ class InAppSpeechController(
         }
     }
 
-    private fun scheduleNextBurstLocked(delayMs: Long = 180L) {
+    private fun scheduleNextBurstLocked(delayMs: Long = 220L) {
         clearPendingRestart()
         if (!sessionActive) return
         val r = Runnable {
@@ -320,7 +366,7 @@ class InAppSpeechController(
         if (created == null) {
             if (!attemptedFallback && trySwitchEngineLocked()) return
             sessionActive = false
-            _uiState.value = SpeechListenUiState(
+            _uiState.value = _uiState.value.copy(
                 isListening = false,
                 errorMessage = "Could not initialize speech recognizer. Enable Google Speech Recognition in Voice Input settings.",
                 needsModelDownload = true
@@ -333,7 +379,7 @@ class InAppSpeechController(
         _uiState.value = _uiState.value.copy(
             isListening = true,
             liveTranscript = combinedTranscriptLocked(),
-            statusMessage = "Listening ($engineLabel)... Read the full quote, then tap 'Done Speaking — Verify'.",
+            statusMessage = "Listening ($engineLabel)... Read the quote, then tap 'Done Speaking — Verify'.",
             errorMessage = null,
             needsModelDownload = false
         )
@@ -344,17 +390,17 @@ class InAppSpeechController(
                 val mode = if (usingOnDevice) "Offline" else "Online"
                 _uiState.value = _uiState.value.copy(
                     isListening = true,
-                    statusMessage = "Listening ($mode)... Keep reading, tap 'Done Speaking — Verify' when finished."
+                    statusMessage = "Listening ($mode)... Tap 'Done Speaking — Verify' when finished."
                 )
             }
 
             override fun onBeginningOfSpeech() {
                 onInteraction()
+                consecutiveSilentBursts = 0
             }
 
             override fun onRmsChanged(rmsdB: Float) {
                 if (!sessionActive) return
-                // Typical Android SpeechRecognizer rmsdB range is ~ -2f to +10f
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                 if (kotlin.math.abs(normalized - _uiState.value.micLevel) >= 0.05f) {
                     _uiState.value = _uiState.value.copy(micLevel = normalized)
@@ -376,6 +422,7 @@ class InAppSpeechController(
                     ?.firstOrNull()
                     .orEmpty()
                 if (partial.isNotBlank()) {
+                    consecutiveSilentBursts = 0
                     currentPartial = partial
                     _uiState.value = _uiState.value.copy(liveTranscript = combinedTranscriptLocked())
                 }
@@ -387,7 +434,10 @@ class InAppSpeechController(
                 val segment = matches?.firstOrNull().orEmpty().ifBlank { currentPartial }.trim()
                 currentPartial = ""
                 if (segment.isNotBlank()) {
-                    committedParts.add(segment)
+                    consecutiveSilentBursts = 0
+                    appendSegmentDedupedLocked(segment)
+                } else {
+                    consecutiveSilentBursts++
                 }
                 _uiState.value = _uiState.value.copy(
                     liveTranscript = combinedTranscriptLocked(),
@@ -396,16 +446,19 @@ class InAppSpeechController(
 
                 if (finalizing || !sessionActive) {
                     submitAccumulatedLocked()
+                } else if (consecutiveSilentBursts >= MAX_CONSECUTIVE_SILENT_BURSTS) {
+                    // Auto-finish after sustained silence so we don't keep capturing background noise
+                    submitAccumulatedLocked()
                 } else {
-                    // Automatically keep listening across breathing pauses for long quotes
-                    scheduleNextBurstLocked(160L)
+                    scheduleNextBurstLocked(220L)
                 }
             }
 
             override fun onError(error: Int) {
                 if (currentPartial.isNotBlank()) {
-                    committedParts.add(currentPartial.trim())
+                    appendSegmentDedupedLocked(currentPartial)
                     currentPartial = ""
+                    consecutiveSilentBursts = 0
                 }
                 _uiState.value = _uiState.value.copy(
                     liveTranscript = combinedTranscriptLocked(),
@@ -417,13 +470,18 @@ class InAppSpeechController(
                     return
                 }
 
-                // Recoverable pause errors during continuous reading: just keep listening!
                 if (sessionActive && (
                         error == SpeechRecognizer.ERROR_NO_MATCH ||
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                     )
                 ) {
-                    scheduleNextBurstLocked(200L)
+                    consecutiveSilentBursts++
+                    if (consecutiveSilentBursts >= MAX_CONSECUTIVE_SILENT_BURSTS) {
+                        // Stop listening after 2 silent bursts so mic doesn't linger capturing room noise
+                        submitAccumulatedLocked()
+                    } else {
+                        scheduleNextBurstLocked(260L)
+                    }
                     return
                 }
 
@@ -442,9 +500,7 @@ class InAppSpeechController(
                 sessionActive = false
                 destroyRecognizerLocked()
 
-                // If we already captured words before an error, submit them so work isn't lost
-                val accumulated = combinedTranscriptLocked()
-                if (accumulated.isNotBlank() && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                if (committedWords.isNotEmpty() && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     submitAccumulatedLocked()
                     return
                 }
@@ -458,9 +514,9 @@ class InAppSpeechController(
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
                     SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
                         "Offline English voice model not downloaded yet. Tap 'Download / Open Voice Settings' below or Setup -> Step 5."
-                    else -> "Speech recognition error ($error). Check Voice Input settings or use Skip Mic."
+                    else -> "Speech recognition error ($error). Try switching Offline/Online or use Skip Mic."
                 }
-                _uiState.value = SpeechListenUiState(
+                _uiState.value = _uiState.value.copy(
                     isListening = false,
                     liveTranscript = "",
                     micLevel = 0f,
@@ -481,7 +537,7 @@ class InAppSpeechController(
             }
             sessionActive = false
             destroyRecognizerLocked()
-            _uiState.value = SpeechListenUiState(
+            _uiState.value = _uiState.value.copy(
                 isListening = false,
                 errorMessage = "Could not start listening (${err.message ?: "unknown error"}). Open Voice Input settings.",
                 needsModelDownload = true
@@ -501,5 +557,9 @@ class InAppSpeechController(
         } else {
             false
         }
+    }
+
+    companion object {
+        private const val MAX_CONSECUTIVE_SILENT_BURSTS = 2
     }
 }
