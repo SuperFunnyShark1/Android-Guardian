@@ -4,6 +4,35 @@
 
 ---
 
+## Quick Install & Setup (Windows `.bat` Scripts)
+
+The fastest way to install and configure Android Guardian on your physical Android phone is via the two `.bat` launchers in the project root (connect your phone via USB with **USB Debugging** enabled in Developer Options):
+
+### 1. `Install_to_Phone.bat` — Build, Install & Auto-Configure Setup
+Double-click **`Install_to_Phone.bat`** (runs [`scripts/install_to_phone.ps1`](scripts/install_to_phone.ps1)):
+- **Choose your build version**:
+  1. **Real User Version (`Release`)** — Production deployment build with R8 minification and **every developer/test button removed**.
+  2. **Developer Version (`Debug`)** — Includes `DEV` skip, simulation, and fast-uninstall testing buttons.
+- **Auto-detects your physical USB phone** (ignoring Android emulators) and installs the APK.
+- **Automatically completes Setup Steps 1–4 & permissions over USB**:
+  - **Step 1:** Enables the Accessibility Service (preserving any existing accessibility services)
+  - **Step 2:** Grants Notification Access (`GuardianNotificationListenerService`)
+  - **Step 3:** Whitelists Battery Unrestricted (`deviceidle` + `RUN_ANY_IN_BACKGROUND`)
+  - **Step 4:** Sets Private DNS to CleanBrowsing Adult Filter (`adult-filter-dns.cleanbrowsing.org`)
+  - **Permissions:** Grants `WRITE_SECURE_SETTINGS` (Accessibility Self-Heal), Microphone, Camera, Notifications, and Activity Recognition
+- **Remaining on-phone taps** (Android/Samsung do not allow ADB to tap these silently):
+  - Open the **Setup** tab → tap **Activate Tamper Guard** when ready.
+  - **Step 5 (Offline Speech):** Tap **Download Offline English Model** (or open Voice Input settings) if not already installed.
+  - **Step 6 (Samsung One UI):** Add Android Guardian under **Settings → Battery → Background usage limits → Never auto sleeping apps**.
+
+### 2. `ADB_Provisioning.bat` — Optional OS-Level Protection & Self-Heal
+Double-click **`ADB_Provisioning.bat`** (runs [`scripts/adb_provisioning.ps1`](scripts/adb_provisioning.ps1)) with your phone connected over USB to view live provisioning status and run:
+1. **Grant `WRITE_SECURE_SETTINGS`** — Enables Accessibility Self-Heal so Guardian automatically restores its Accessibility Service if Android/One UI turns it off (safe, no account removal needed).
+2. **Set Device Owner** *(Optional — maximum tamper resistance)* — Locks uninstall, OS-suspends blocked apps, locks Private DNS, blocks Safe Boot/sideloading, and enforces Chrome's `URLBlocklist`. Temporarily remove Google/Samsung accounts from phone Settings before running, then sign back in afterward.
+3. **Debug Recovery Only (`remove-active-admin`)** — Removes active Device Admin/Owner on Debug (`testOnly`) builds.
+
+---
+
 ## Key Features
 
 - **Permanent & Custom App/Domain/URL-Path Blocking & Instagram Keyword/Profile Guard**
@@ -27,8 +56,8 @@
   - **338** curated quotes across Bible, Stoic, Dostoevsky, and Western Classic categories (`challenges.json`, `quote_explanations.json`), paired with **338** Ogg Vorbis audio readings and **20** public-domain Western WebP artworks (`artworks_manifest.json`).
   - Multi-step challenge verification: audio playback, no-paste segment typing with typo tolerance, Cloze recall practice, offline-preferred `SpeechRecognizer` verification, optional `TYPE_STEP_COUNTER` step-gate, and HMAC external NFC/QR proof hooks.
   - **Quote of the Day** tab with daily cycling, commentary toggle, audio playback, and *Carry Into Today* commitment.
-- **Guided 4-Step Setup Wizard & Device Owner Mode**
-  - Guides through Accessibility, Notification Access, Unrestricted Battery, and CleanBrowsing Adult Filter Private DNS (`adult-filter-dns.cleanbrowsing.org`), keeping Settings tamper blocking disarmed until all 4 steps are verified.
+- **Guided Setup Wizard & Device Owner Mode**
+  - Guides through core Steps 1–4 (Accessibility, Notification Access, Unrestricted Battery, and CleanBrowsing Adult Filter Private DNS `adult-filter-dns.cleanbrowsing.org`), keeping Settings tamper blocking disarmed until Steps 1–4 are verified, plus Step 5 (in-app Offline Speech Recognition / English voice model download) and Step 6 (Samsung One UI *Never auto sleeping apps*).
   - Supports **Device Owner** enforcement (`GuardianDeviceAdminReceiver` + `DeviceOwnerManager`) for uninstall blocking, OS app suspension, locked Private DNS, `WRITE_SECURE_SETTINGS` Accessibility self-heal (`GuardianBootReceiver`), and clean challenge-gated exit via `clearDeviceOwnerApp()`.
 - **Animated Seasonal Themes, Satoshi Typography & Readability**
   - Styled with the **Satoshi** geometric sans-serif typeface (`res/font/satoshi_*.ttf`), pure white outlined screen titles (`OutlinedGuardianText`), and crisp drop-shadowed white typography over animated transparent backgrounds (while Quote passages keep serious serif typography).

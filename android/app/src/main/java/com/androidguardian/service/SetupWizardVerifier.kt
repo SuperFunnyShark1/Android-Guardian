@@ -1,6 +1,7 @@
 package com.androidguardian.service
 
 import android.content.Context
+import com.androidguardian.challenge.SpeechRecognitionHelper
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.PrivateDnsFilterMode
@@ -10,10 +11,15 @@ data class SetupStepCheck(
     val notificationAccessVerified: Boolean = false,
     val batteryUnrestrictedVerified: Boolean = false,
     val privateDnsVerified: Boolean = false,
+    val speechRecognitionVerified: Boolean = false,
+    val speechOnDeviceAvailable: Boolean = false,
+    val speechMicGranted: Boolean = false,
+    val oneUiNeverSleepingVerified: Boolean = false,
     val currentPrivateDnsMode: String? = null,
     val currentPrivateDnsHost: String? = null,
     val privateDnsAutoManagedByDeviceOwner: Boolean = false
 ) {
+    /** Core required steps (1-4) that gate Tamper Guard activation. */
     val completedCount: Int
         get() = listOf(
             accessibilityVerified,
@@ -27,6 +33,16 @@ data class SetupStepCheck(
 
     val allVerified: Boolean
         get() = completedCount == totalSteps
+
+    /** Full guided setup checklist including Step 5 (Speech) & Step 6 (One UI Never Sleeping). */
+    val allStepsCompletedCount: Int
+        get() = completedCount + listOf(
+            speechRecognitionVerified,
+            oneUiNeverSleepingVerified
+        ).count { it }
+
+    val allStepsTotal: Int
+        get() = 6
 
     val nextPendingStepIndex: Int?
         get() = when {
@@ -67,7 +83,11 @@ object SetupWizardVerifier {
         expectedPrivateDnsHost: String,
         systemPrivateDnsMode: String?,
         systemPrivateDnsSpecifier: String?,
-        deviceOwnerPrivateDnsEnforced: Boolean
+        deviceOwnerPrivateDnsEnforced: Boolean,
+        speechRecognitionReady: Boolean = false,
+        speechOnDeviceAvailable: Boolean = false,
+        speechMicGranted: Boolean = false,
+        oneUiNeverSleepingConfirmed: Boolean = false
     ): SetupStepCheck {
         val dnsOk = isPrivateDnsConfigured(
             expectedHost = expectedPrivateDnsHost,
@@ -80,6 +100,10 @@ object SetupWizardVerifier {
             notificationAccessVerified = notificationAccessReady,
             batteryUnrestrictedVerified = batteryUnrestrictedReady,
             privateDnsVerified = dnsOk,
+            speechRecognitionVerified = speechRecognitionReady,
+            speechOnDeviceAvailable = speechOnDeviceAvailable,
+            speechMicGranted = speechMicGranted,
+            oneUiNeverSleepingVerified = oneUiNeverSleepingConfirmed,
             currentPrivateDnsMode = systemPrivateDnsMode?.trim()?.takeIf { it.isNotEmpty() },
             currentPrivateDnsHost = systemPrivateDnsSpecifier?.trim()?.takeIf { it.isNotEmpty() },
             privateDnsAutoManagedByDeviceOwner = deviceOwnerPrivateDnsEnforced
@@ -110,6 +134,7 @@ object SetupWizardVerifier {
         val effectiveHost = sysHost?.takeIf { it.isNotBlank() } ?: deviceOwnerStatus.privateDnsHost
         val effectiveMode = sysMode?.takeIf { it.isNotBlank() }
             ?: if (doDnsEnforced) "hostname" else null
+        val speechAvail = SpeechRecognitionHelper.checkAvailability(context)
 
         return evaluate(
             accessibilityReady = accReady,
@@ -118,7 +143,11 @@ object SetupWizardVerifier {
             expectedPrivateDnsHost = state.privateDnsFilterMode.host,
             systemPrivateDnsMode = effectiveMode,
             systemPrivateDnsSpecifier = effectiveHost,
-            deviceOwnerPrivateDnsEnforced = doDnsEnforced
+            deviceOwnerPrivateDnsEnforced = doDnsEnforced,
+            speechRecognitionReady = speechAvail.readyForQuotes,
+            speechOnDeviceAvailable = speechAvail.onDeviceAvailable,
+            speechMicGranted = speechAvail.microphonePermissionGranted,
+            oneUiNeverSleepingConfirmed = state.oneUiNeverSleepingConfirmed
         )
     }
 }

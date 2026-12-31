@@ -1,5 +1,6 @@
 package com.androidguardian.alarm.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.KeyguardManager
@@ -15,7 +16,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.os.UserManager
-import android.speech.RecognizerIntent
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -107,6 +108,7 @@ import com.androidguardian.alarm.model.AlarmType
 import com.androidguardian.alarm.model.GuardianAlarm
 import com.androidguardian.alarm.model.SimonSaysConfig
 import com.androidguardian.alarm.service.AlarmRingingService
+import com.androidguardian.challenge.InAppSpeechController
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.ui.components.MobileClipPhotoChallengeView
 import com.androidguardian.ui.components.SlideToActionBar
@@ -1279,7 +1281,6 @@ private fun AlarmQuoteFallbackChallengeView(
     var typedInput by remember(quoteState?.sessionId, quoteState?.currentQuoteIndex, quoteState?.stepName, quoteState?.segmentIndex) {
         mutableStateOf("")
     }
-    var speechStartMs by remember { mutableLongStateOf(0L) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     val devSkipAllowed = remember {
         BuildConfig.DEBUG && runCatching { challengeDevSkipEnabled() }.getOrDefault(false)
@@ -1355,46 +1356,58 @@ private fun AlarmQuoteFallbackChallengeView(
         }
     }
 
-    val speechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val transcript = matches?.firstOrNull().orEmpty()
-            val duration = (System.currentTimeMillis() - speechStartMs).coerceAtLeast(1000L)
-            val cur = quoteState ?: return@rememberLauncherForActivityResult
-            runCatching {
-                verifySpokenQuoteJson(
-                    expectedText = cur.quoteText,
-                    transcript = transcript,
-                    speechDurationMs = duration.toULong(),
-                    totalRecordingMs = duration.toULong(),
-                    referenceAudioDurationMs = null,
-                    vadSpeechRatio = null,
-                    engineName = "android.speech.SpeechRecognizer"
-                )
-            }.onSuccess { vRaw ->
-                val parsed = JSONObject(vRaw)
-                if (parsed.optBoolean("passed", false)) {
-                    val out = JSONObject().apply {
-                        put("transcript", transcript)
-                        put("speech_duration_ms", duration)
-                        put("total_recording_ms", duration)
-                        put("vad_speech_ratio", JSONObject.NULL)
-                        put("engine_name", "android.speech.SpeechRecognizer")
+    val speechController = remember(context) {
+        InAppSpeechController(
+            context = context,
+            onInteraction = onInteraction,
+            onTranscriptReady = { transcript, duration ->
+                val cur = quoteState ?: return@InAppSpeechController
+                runCatching {
+                    verifySpokenQuoteJson(
+                        expectedText = cur.quoteText,
+                        transcript = transcript,
+                        speechDurationMs = duration.toULong(),
+                        totalRecordingMs = duration.toULong(),
+                        referenceAudioDurationMs = null,
+                        vadSpeechRatio = null,
+                        engineName = "android.speech.SpeechRecognizer"
+                    )
+                }.onSuccess { vRaw ->
+                    val parsed = JSONObject(vRaw)
+                    if (parsed.optBoolean("passed", false)) {
+                        val out = JSONObject().apply {
+                            put("transcript", transcript)
+                            put("speech_duration_ms", duration)
+                            put("total_recording_ms", duration)
+                            put("vad_speech_ratio", JSONObject.NULL)
+                            put("engine_name", "android.speech.SpeechRecognizer")
+                        }
+                        submitJson(JSONObject().apply {
+                            put("kind", "speech_verified")
+                            put("output", out)
+                        }.toString())
+                    } else {
+                        val reason = parsed.optJSONObject("failure")?.optString("reason") ?: "Speech did not match"
+                        quoteState = cur.copy(feedback = "Speech check failed ($reason). Try again or skip mic.")
                     }
-                    submitJson(JSONObject().apply {
-                        put("kind", "speech_verified")
-                        put("output", out)
-                    }.toString())
-                } else {
-                    val reason = parsed.optJSONObject("failure")?.optString("reason") ?: "Speech did not match"
-                    quoteState = cur.copy(feedback = "Speech check failed ($reason). Try again or skip mic.")
+                }.onFailure {
+                    quoteState = cur.copy(feedback = "Speech verify error: ${it.message}")
                 }
-            }.onFailure {
-                quoteState = cur.copy(feedback = "Speech verify error: ${it.message}")
             }
+        )
+    }
+    val speechUiState by speechController.uiState.collectAsState()
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            speechController.startListening()
+        } else {
+            quoteState = quoteState?.copy(feedback = "Microphone permission denied. Use Skip Mic if needed.")
         }
+    }
+    DisposableEffect(speechController) {
+        onDispose { speechController.destroy() }
     }
 
     LaunchedEffect(key, quoteCount) {
@@ -1506,22 +1519,38 @@ private fun AlarmQuoteFallbackChallengeView(
             Button(
                 onClick = {
                     onInteraction()
-                    speechStartMs = System.currentTimeMillis()
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.ENGLISH.toLanguageTag())
-                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Read the quote aloud")
+                    if (speechUiState.isListening) {
+                        speechController.stopListening()
+                    } else if (!speechController.hasMicrophonePermission()) {
+                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        speechController.startListening()
                     }
-                    runCatching { speechLauncher.launch(intent) }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = primaryAccent, contentColor = Color(0xFF0A0803)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Speak Quote Aloud", fontWeight = FontWeight.Bold)
+                Text(
+                    if (speechUiState.isListening) "Listening... Tap When Finished" else "Speak Quote Aloud",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            speechUiState.statusMessage?.let { status ->
+                Text(status, style = MaterialTheme.typography.bodySmall, color = primaryAccent)
+            }
+            if (speechUiState.partialTranscript.isNotBlank()) {
+                Text(
+                    text = "Heard: ${speechUiState.partialTranscript}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ChText
+                )
+            }
+            speechUiState.errorMessage?.let { errMsg ->
+                Text(errMsg, style = MaterialTheme.typography.bodySmall, color = ChCrimson)
             }
             OutlinedButton(
                 onClick = {
+                    speechController.cancel()
                     submitJson(JSONObject().apply { put("kind", "skip_microphone") }.toString())
                 },
                 border = BorderStroke(1.dp, ChBorderStrong),

@@ -39,6 +39,7 @@ data class GuardianState(
     val youtubeBudgetJson: String,
     val privateDnsFilterMode: PrivateDnsFilterMode = PrivateDnsFilterMode.ADULT,
     val setupCompleted: Boolean = false,
+    val oneUiNeverSleepingConfirmed: Boolean = false,
     val qotdCommittedDayNum: Long? = null,
     val themePreference: AppThemePreference = AppThemePreference.AUTO,
     val themeEffectsSoundEnabled: Boolean = true,
@@ -151,6 +152,7 @@ class GuardianStateStore(private val context: Context) {
                 youtubeBudgetJson = obj.optString("youtube_budget_json", ytBudgetDefaultJson()),
                 privateDnsFilterMode = PrivateDnsFilterMode.fromId(obj.optString("private_dns_mode", "adult")),
                 setupCompleted = obj.optBoolean("setup_completed", false),
+                oneUiNeverSleepingConfirmed = obj.optBoolean("one_ui_never_sleeping_confirmed", false),
                 qotdCommittedDayNum = if (obj.isNull("qotd_committed_day_num") || !obj.has("qotd_committed_day_num")) null else obj.optLong("qotd_committed_day_num"),
                 themePreference = AppThemePreference.fromId(obj.optString("theme_preference", AppThemePreference.AUTO.id)),
                 themeEffectsSoundEnabled = obj.optBoolean("theme_effects_sound_enabled", true),
@@ -203,6 +205,7 @@ class GuardianStateStore(private val context: Context) {
             put("youtube_budget_json", enforcedState.youtubeBudgetJson)
             put("private_dns_mode", enforcedState.privateDnsFilterMode.id)
             put("setup_completed", enforcedState.setupCompleted)
+            put("one_ui_never_sleeping_confirmed", enforcedState.oneUiNeverSleepingConfirmed)
             if (enforcedState.qotdCommittedDayNum != null) {
                 put("qotd_committed_day_num", enforcedState.qotdCommittedDayNum)
             } else {
@@ -259,6 +262,7 @@ class GuardianStateStore(private val context: Context) {
             youtubeBudgetJson = ytBudgetDefaultJson(),
             privateDnsFilterMode = PrivateDnsFilterMode.ADULT,
             setupCompleted = false,
+            oneUiNeverSleepingConfirmed = false,
             qotdCommittedDayNum = null,
             themePreference = AppThemePreference.AUTO,
             themeEffectsSoundEnabled = true,

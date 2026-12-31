@@ -1,11 +1,8 @@
 package com.androidguardian.ui.screens
 
 import android.Manifest
-import android.app.Activity
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.speech.RecognizerIntent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -58,7 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.androidguardian.challenge.ClozeChallengeHelper
-import com.androidguardian.challenge.StepGateManager
+import com.androidguardian.challenge.InAppSpeechController
+import com.androidguardian.challenge.SpeechRecognitionHelper
 import com.androidguardian.alarm.challenge.photo.PhotoChallengeCatalog
 import com.androidguardian.alarm.challenge.photo.VerifierStatus
 import com.androidguardian.data.LoadedArtwork
@@ -79,7 +77,6 @@ import com.androidguardian.ui.theme.QuoteAttributionStyle
 import com.androidguardian.ui.theme.QuoteInputStyle
 import com.androidguardian.ui.theme.QuotePassageStyle
 import org.json.JSONArray
-import java.util.Locale
 
 private val NoOpTextToolbar = object : TextToolbar {
     override val status: TextToolbarStatus = TextToolbarStatus.Hidden
@@ -125,9 +122,7 @@ fun ChallengeRunnerScreen(
     onSubmitSpoken: (String, Long) -> Unit,
     onSkipMicOnce: () -> Unit,
     onDevSkip: () -> Unit,
-    onCancel: () -> Unit,
-    onVerifyExternalProof: (String, Boolean) -> Boolean = { _, _ -> false },
-    onIssueStubProof: () -> String = { "" }
+    onCancel: () -> Unit
 ) {
     val context = LocalContext.current
     val semantics = LocalGuardianColors.current
@@ -140,30 +135,27 @@ fun ChallengeRunnerScreen(
     var showExplanation by rememberSaveable(challenge?.sessionId, challenge?.currentQuoteIndex) {
         mutableStateOf(false)
     }
-    var proofInput by remember { mutableStateOf("") }
-    var proofFeedback by remember { mutableStateOf<String?>(null) }
-    var speechStartMs by remember { mutableStateOf(0L) }
 
-    val stepGateManager = remember { StepGateManager(context) }
-    val stepGateState by stepGateManager.state.collectAsState()
-    val activityPermLauncher = rememberLauncherForActivityResult(
+    val speechController = remember(context) {
+        InAppSpeechController(
+            context = context,
+            onTranscriptReady = { transcript, duration ->
+                onSubmitSpoken(transcript, duration)
+            }
+        )
+    }
+    val speechUiState by speechController.uiState.collectAsState()
+    val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) {
-        stepGateManager.start()
-    }
-    DisposableEffect(Unit) {
-        onDispose { stepGateManager.stop() }
-    }
-
-    val speechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val transcript = matches?.firstOrNull().orEmpty()
-            val duration = (System.currentTimeMillis() - speechStartMs).coerceAtLeast(1000L)
-            onSubmitSpoken(transcript, duration)
+    ) { granted ->
+        if (granted) {
+            speechController.startListening()
+        } else {
+            Toast.makeText(context, "Microphone permission denied. You can also use Skip Mic.", Toast.LENGTH_SHORT).show()
         }
+    }
+    DisposableEffect(speechController) {
+        onDispose { speechController.destroy() }
     }
 
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
@@ -462,21 +454,72 @@ fun ChallengeRunnerScreen(
                 )
                 Button(
                     onClick = {
-                        speechStartMs = System.currentTimeMillis()
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.ENGLISH.toLanguageTag())
-                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Read the quote aloud")
+                        if (speechUiState.isListening) {
+                            speechController.stopListening()
+                        } else if (!speechController.hasMicrophonePermission()) {
+                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            speechController.startListening()
                         }
-                        runCatching { speechLauncher.launch(intent) }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Speak Quote (Offline Preferred)")
+                    Text(
+                        if (speechUiState.isListening) "Listening... Tap When Finished"
+                        else "Speak Quote (Offline Preferred)"
+                    )
+                }
+                speechUiState.statusMessage?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ChEmber
+                    )
+                }
+                if (speechUiState.partialTranscript.isNotBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = ChSurfaceDeep),
+                        border = BorderStroke(1.dp, ChBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Heard: ${speechUiState.partialTranscript}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ChText,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+                speechUiState.errorMessage?.let { errMsg ->
+                    Text(
+                        text = errMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    if (speechUiState.needsModelDownload) {
+                        OutlinedButton(
+                            onClick = {
+                                val triggered = SpeechRecognitionHelper.triggerOfflineEnglishModelDownload(context)
+                                if (triggered) {
+                                    Toast.makeText(
+                                        context,
+                                        "Requested offline English voice pack download. Also opening Voice Input settings...",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                                SpeechRecognitionHelper.openVoiceInputSettings(context)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Download / Open Voice Input Settings")
+                        }
+                    }
                 }
                 OutlinedButton(
-                    onClick = onSkipMicOnce,
+                    onClick = {
+                        speechController.cancel()
+                        onSkipMicOnce()
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -602,83 +645,6 @@ fun ChallengeRunnerScreen(
         if (devSkipEnabled) {
             OutlinedButton(onClick = onDevSkip, modifier = Modifier.fillMaxWidth()) {
                 Text("DEV SKIP STEP (Remove before release)")
-            }
-        }
-
-        // Phase F: TYPE_STEP_COUNTER step-gate with graceful fallback
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Physical Step-Gate (Optional)", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    stepGateState.statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (stepGateState.goalReached) semantics.success else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !stepGateManager.hasActivityRecognitionPermission()) {
-                            activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                        } else {
-                            stepGateManager.start()
-                        }
-                    }) {
-                        Text(if (stepGateState.active) "Restart Steps" else "Start Step-Gate")
-                    }
-                    if (stepGateState.active) {
-                        OutlinedButton(onClick = { stepGateManager.stop() }) {
-                            Text("Stop")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Phase F: NFC / QR unlock stub hooked into ExternalProofVerifier
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("External Proof (NFC / QR Stub)", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    value = proofInput,
-                    onValueChange = { proofInput = it },
-                    label = { Text("guardian-proof:v1:<nonce>:<hmac>") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        proofInput = onIssueStubProof()
-                        proofFeedback = "Sample HMAC proof generated."
-                    }) {
-                        Text("Generate Stub")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val ok = onVerifyExternalProof(proofInput, false)
-                            proofFeedback = if (ok) "Proof verified (stub)." else "Proof rejected."
-                        },
-                        enabled = proofInput.isNotBlank()
-                    ) {
-                        Text("Verify QR")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val ok = onVerifyExternalProof(proofInput, true)
-                            proofFeedback = if (ok) "NFC proof verified (stub)." else "NFC proof rejected."
-                        },
-                        enabled = proofInput.isNotBlank()
-                    ) {
-                        Text("Verify NFC")
-                    }
-                }
-                proofFeedback?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = semantics.accent)
-                }
             }
         }
     }

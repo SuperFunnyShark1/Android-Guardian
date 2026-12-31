@@ -1,14 +1,18 @@
 package com.androidguardian.ui.screens
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.UserManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.androidguardian.BuildConfig
+import com.androidguardian.challenge.SpeechRecognitionHelper
 import com.androidguardian.data.GuardianState
 import com.androidguardian.service.DeviceOwnerPolicy
 import com.androidguardian.service.DeviceOwnerStatus
@@ -69,6 +74,7 @@ fun OnboardingScreen(
     onToggleThemeSound: (Boolean) -> Unit = {},
     onRefreshSetupChecks: () -> Unit = {},
     onActivateTamperGuard: () -> Unit = {},
+    onSetOneUiNeverSleepingConfirmed: (Boolean) -> Unit = {},
     onRequestUninstall: () -> Unit = {},
     onRequestReleaseDeviceOwner: () -> Unit = {},
     onPrepareFastDevUninstall: () -> Boolean = { false }
@@ -77,6 +83,11 @@ fun OnboardingScreen(
     val semantics = LocalGuardianColors.current
     val cardBorder = semantics.cardBorder?.let { BorderStroke(1.dp, it) }
     val tamperGuardActive = state.isTamperGuardActive(nowEpochSec)
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        onRefreshSetupChecks()
+    }
 
     Column(
         modifier = Modifier
@@ -121,7 +132,7 @@ fun OnboardingScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${setupCheck.completedCount} / ${setupCheck.totalSteps} Steps Verified",
+                        text = "${setupCheck.allStepsCompletedCount} / ${setupCheck.allStepsTotal} Steps Verified",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
@@ -133,16 +144,16 @@ fun OnboardingScreen(
                 }
 
                 LinearProgressIndicator(
-                    progress = { setupCheck.completedCount.toFloat() / setupCheck.totalSteps.toFloat() },
+                    progress = { setupCheck.allStepsCompletedCount.toFloat() / setupCheck.allStepsTotal.toFloat() },
                     modifier = Modifier.fillMaxWidth(),
-                    color = if (setupCheck.allVerified) semantics.success else semantics.accent
+                    color = if (setupCheck.allStepsCompletedCount == setupCheck.allStepsTotal) semantics.success else semantics.accent
                 )
 
                 Text(
                     text = if (tamperGuardActive) {
                         "Settings tamper blocking is permanently armed across Accessibility, Notification Access, Battery, Private DNS, and App Info (even while YouTube & Reels are paused)."
                     } else {
-                        "Settings tamper blocking stays OFF until all 4 steps below are completed and verified, so you can open Battery and Private DNS settings freely."
+                        "Settings tamper blocking stays OFF until core steps 1–4 are verified (${setupCheck.completedCount}/4), so you can configure Battery, Private DNS, Speech, and One UI freely."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -169,7 +180,7 @@ fun OnboardingScreen(
                                 if (setupCheck.allVerified) {
                                     "Activate Tamper Guard"
                                 } else {
-                                    "Complete All 4 Steps (${setupCheck.completedCount}/4)"
+                                    "Complete Steps 1–4 (${setupCheck.completedCount}/4)"
                                 }
                             )
                         }
@@ -353,6 +364,132 @@ fun OnboardingScreen(
             }
         )
 
+        // Step 5: Offline Speech Recognition (Voice Model)
+        GuidedSetupStepCard(
+            stepNumber = 5,
+            title = "Offline Speech Recognition",
+            verified = setupCheck.speechRecognitionVerified,
+            defaultExpanded = !setupCheck.speechRecognitionVerified && setupCheck.allVerified,
+            statusDetail = when {
+                setupCheck.speechRecognitionVerified && setupCheck.speechOnDeviceAvailable ->
+                    "Verified — On-Device Speech & Microphone Ready"
+                setupCheck.speechRecognitionVerified ->
+                    "Verified — Speech Engine & Microphone Ready (Download offline pack for Airplane Mode)"
+                !setupCheck.speechMicGranted ->
+                    "Action Needed — Grant Microphone Permission & Download Offline English Model"
+                else ->
+                    "Action Needed — Enable 'Speech Recognition and Synthesis from Google' in Voice Input"
+            },
+            summary = "Powers the Speak Quote step in Challenges reliably on-device without triggering 'Voice search isn't available'.",
+            tutorialSteps = listOf(
+                "Tap 'Grant Microphone Permission' if not granted yet.",
+                "Tap 'Download Offline English Model' (Android 13+ starts the on-device English pack download automatically).",
+                "If voice recognition still says unavailable, tap 'Open Voice Input Settings', select 'Speech Recognition and Synthesis from Google', and install English (US) offline speech."
+            ),
+            actions = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!setupCheck.speechMicGranted) {
+                        Button(
+                            onClick = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Grant Microphone Permission")
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val triggered = SpeechRecognitionHelper.triggerOfflineEnglishModelDownload(context)
+                            Toast.makeText(
+                                context,
+                                if (triggered) {
+                                    "Offline English speech model download requested."
+                                } else {
+                                    "Opening Voice Input settings to download offline English pack..."
+                                },
+                                Toast.LENGTH_LONG
+                            ).show()
+                            if (!triggered) {
+                                SpeechRecognitionHelper.openVoiceInputSettings(context)
+                            }
+                            onRefreshSetupChecks()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Download Offline English Model")
+                    }
+                    OutlinedButton(
+                        onClick = { SpeechRecognitionHelper.openVoiceInputSettings(context) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open Voice Input Settings")
+                    }
+                }
+            }
+        )
+
+        // Step 6: Samsung One UI — Never Auto Sleeping Apps
+        GuidedSetupStepCard(
+            stepNumber = 6,
+            title = "One UI: Never Auto Sleeping Apps",
+            verified = setupCheck.oneUiNeverSleepingVerified,
+            defaultExpanded = !setupCheck.oneUiNeverSleepingVerified && setupCheck.allVerified && setupCheck.speechRecognitionVerified,
+            statusDetail = if (setupCheck.oneUiNeverSleepingVerified) {
+                "Confirmed — Added to Never Auto Sleeping Apps"
+            } else {
+                "Recommended (Samsung One UI) — Prevents One UI Device Care from sleeping Guardian"
+            },
+            summary = "Samsung One UI can still freeze background services unless Android Guardian is added to 'Never auto sleeping apps'. (Android does not let apps verify this automatically.)",
+            tutorialSteps = listOf(
+                "Tap 'Open Samsung Battery Settings' below.",
+                "Go to 'Background usage limits' -> 'Never auto sleeping apps'.",
+                "Tap '+' in the top-right corner, select 'Android Guardian', and tap 'Add'.",
+                "Return here and tap 'Mark as Added' below."
+            ),
+            actions = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val samsungBattery = Intent().setComponent(
+                                ComponentName(
+                                    "com.samsung.android.lool",
+                                    "com.samsung.android.sm.battery.ui.BatteryActivity"
+                                )
+                            )
+                            val samsungDeviceCare = Intent("com.samsung.android.sm.ACTION_BATTERY")
+                            val appDetails = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            val batteryOpt = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            launchSettingsWithFallbacks(
+                                context,
+                                listOf(samsungBattery, samsungDeviceCare, appDetails, batteryOpt)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open Samsung Battery Settings")
+                    }
+                    OutlinedButton(
+                        onClick = { onSetOneUiNeverSleepingConfirmed(!setupCheck.oneUiNeverSleepingVerified) },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (setupCheck.oneUiNeverSleepingVerified) semantics.success else semantics.accent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (setupCheck.oneUiNeverSleepingVerified) {
+                                "Added (Tap to Undo)"
+                            } else {
+                                "Mark as Added"
+                            }
+                        )
+                    }
+                }
+            }
+        )
+
         // Protection Tier & Device Owner Enforcement Card
         Card(
             colors = guardianCardColors(),
@@ -479,11 +616,13 @@ fun OnboardingScreen(
                     label = "2. Set Device Owner",
                     command = "adb shell dpm set-device-owner com.androidguardian/.service.GuardianDeviceAdminReceiver"
                 )
-                AdbCommandCopyRow(
-                    context = context,
-                    label = "Debug Recovery Only (requires android:testOnly=true)",
-                    command = "adb shell dpm remove-active-admin com.androidguardian/.service.GuardianDeviceAdminReceiver"
-                )
+                if (BuildConfig.DEBUG) {
+                    AdbCommandCopyRow(
+                        context = context,
+                        label = "Debug Recovery Only (requires android:testOnly=true)",
+                        command = "adb shell dpm remove-active-admin com.androidguardian/.service.GuardianDeviceAdminReceiver"
+                    )
+                }
             }
         }
 
@@ -551,25 +690,6 @@ fun OnboardingScreen(
                         Text("Fast Uninstall (Skip All Challenges)")
                     }
                 }
-            }
-        }
-
-        Card(
-            colors = guardianCardColors(),
-            border = cardBorder,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "Pending Real Galaxy S25 FE Verification",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = semantics.accent
-                )
-                Text("• Developer Options -> USB Debugging", style = MaterialTheme.typography.bodyMedium)
-                Text("• One UI -> Never auto sleeping apps", style = MaterialTheme.typography.bodyMedium)
-                Text("• Offline SpeechRecognizer accuracy (EXTRA_PREFER_OFFLINE)", style = MaterialTheme.typography.bodyMedium)
-                Text("• Live Instagram Reels view IDs vs assets/reels_selectors.json", style = MaterialTheme.typography.bodyMedium)
-                Text("• arm64-v8a live test & 16 KB page-size runtime check", style = MaterialTheme.typography.bodyMedium)
             }
         }
     }

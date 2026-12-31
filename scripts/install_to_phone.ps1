@@ -1,5 +1,8 @@
 ﻿param(
+    [ValidateSet("", "user", "dev", "release", "debug")]
+    [string]$Variant = "",
     [switch]$ForceBuild,
+    [switch]$SkipAutoSetup,
     [switch]$NoLaunch,
     [switch]$DryRun
 )
@@ -9,13 +12,50 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
 $AndroidDir = Join-Path $RepoRoot "android"
-$ApkPath = Join-Path $AndroidDir "app\build\outputs\apk\debug\app-debug.apk"
 $PackageName = "com.androidguardian"
 $MainActivity = "$PackageName/.MainActivity"
+$AccessibilityComponent = "$PackageName/$PackageName.service.GuardianAccessibilityService"
+$NotificationListenerComponent = "$PackageName/$PackageName.service.GuardianNotificationListenerService"
+$CleanBrowsingHost = "adult-filter-dns.cleanbrowsing.org"
 
 Write-Host "==============================================" -ForegroundColor Cyan
 Write-Host "  Android Guardian - Build & Install to Phone " -ForegroundColor Cyan
 Write-Host "==============================================" -ForegroundColor Cyan
+Write-Host ""
+
+# 0. Select Real User (Release) vs Developer (Debug) build
+$resolvedMode = switch ($Variant.ToLower()) {
+    "user"    { "release" }
+    "release" { "release" }
+    "dev"     { "debug" }
+    "debug"   { "debug" }
+    default   { "" }
+}
+
+while ([string]::IsNullOrWhiteSpace($resolvedMode)) {
+    Write-Host "Choose which version to build & install:" -ForegroundColor White
+    Write-Host "  [1] Real User Version (Release — deployment app, NO developer buttons)" -ForegroundColor Green
+    Write-Host "  [2] Developer Version (Debug   — includes DEV test / skip buttons)" -ForegroundColor Yellow
+    Write-Host ""
+    $pick = (Read-Host "Enter choice [1 or 2]").Trim()
+    switch ($pick) {
+        "1" { $resolvedMode = "release" }
+        "2" { $resolvedMode = "debug" }
+        default { Write-Host "Please enter 1 or 2." -ForegroundColor Red; Write-Host "" }
+    }
+}
+
+$IsRelease = ($resolvedMode -eq "release")
+$VariantLabel = if ($IsRelease) { "Real User (Release)" } else { "Developer (Debug)" }
+$GradleTask = if ($IsRelease) { "assembleRelease" } else { "assembleDebug" }
+$ApkPath = if ($IsRelease) {
+    Join-Path $AndroidDir "app\build\outputs\apk\release\app-release.apk"
+} else {
+    Join-Path $AndroidDir "app\build\outputs\apk\debug\app-debug.apk"
+}
+
+Write-Host ""
+Write-Host "Selected: $VariantLabel" -ForegroundColor $(if ($IsRelease) { "Green" } else { "Yellow" })
 Write-Host ""
 
 # 1. Locate adb.exe
@@ -59,7 +99,7 @@ if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME) -or -not (Test-Path (Join-Path 
 }
 
 # 3. Detect connected physical Android phone (explicitly ignoring emulators)
-Write-Host "[1/3] Looking for your physical phone over USB..." -ForegroundColor White
+Write-Host "[1/4] Looking for your physical phone over USB..." -ForegroundColor White
 $rawDevices = & $Adb devices -l 2>&1
 $physicalReady = @()
 $physicalUnauthorized = @()
@@ -139,9 +179,11 @@ if (-not $ForceBuild -and (Test-Path $ApkPath)) {
     $watchPaths = @(
         (Join-Path $AndroidDir "app\src"),
         (Join-Path $AndroidDir "app\build.gradle.kts"),
+        (Join-Path $AndroidDir "app\proguard-rules.pro"),
         (Join-Path $AndroidDir "build.gradle.kts"),
         (Join-Path $AndroidDir "settings.gradle.kts"),
-        (Join-Path $AndroidDir "gradle\libs.versions.toml")
+        (Join-Path $AndroidDir "gradle\libs.versions.toml"),
+        (Join-Path $AndroidDir "wear-contract\src")
     )
     $newerFile = $null
     foreach ($wp in $watchPaths) {
@@ -164,13 +206,13 @@ if (-not $ForceBuild -and (Test-Path $ApkPath)) {
 }
 
 if ($needsBuild) {
-    Write-Host "[2/3] Compiling latest Android Guardian APK..." -ForegroundColor White
+    Write-Host "[2/4] Compiling $VariantLabel APK (.\gradlew.bat $GradleTask)..." -ForegroundColor White
     if ($DryRun) {
-        Write-Host "      [DryRun] Would run: .\gradlew.bat assembleDebug" -ForegroundColor Cyan
+        Write-Host "      [DryRun] Would run: .\gradlew.bat $GradleTask" -ForegroundColor Cyan
     } else {
         Push-Location $AndroidDir
         try {
-            & .\gradlew.bat assembleDebug
+            & .\gradlew.bat $GradleTask
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "ERROR: Gradle build failed (exit code $LASTEXITCODE)." -ForegroundColor Red
                 exit $LASTEXITCODE
@@ -180,42 +222,145 @@ if ($needsBuild) {
         }
     }
 } else {
-    Write-Host "[2/3] Latest APK is already compiled (up-to-date) — skipping build." -ForegroundColor Green
+    Write-Host "[2/4] Latest $VariantLabel APK is already compiled (up-to-date) — skipping build." -ForegroundColor Green
 }
 
-if (-not (Test-Path $ApkPath)) {
+if (-not $DryRun -and -not (Test-Path $ApkPath)) {
     Write-Host "ERROR: APK not found at $ApkPath." -ForegroundColor Red
     exit 1
 }
 
-$apkSizeMb = "{0:N2}" -f ((Get-Item $ApkPath).Length / 1MB)
-Write-Host "      APK ready: app-debug.apk ($apkSizeMb MB)" -ForegroundColor DarkGray
+$apkName = Split-Path -Leaf $ApkPath
+$apkSizeMb = if (Test-Path $ApkPath) { "{0:N2}" -f ((Get-Item $ApkPath).Length / 1MB) } else { "?.??" }
+Write-Host "      APK ready: $apkName ($apkSizeMb MB)" -ForegroundColor DarkGray
 
-# 5. Install APK to physical phone & launch
-Write-Host "[3/3] Installing to $($target.Model) ($($target.Serial))..." -ForegroundColor White
+# 5. Install APK to physical phone
+Write-Host "[3/4] Installing $VariantLabel to $($target.Model) ($($target.Serial))..." -ForegroundColor White
+$installFlags = if ($IsRelease) { @("install", "-r", $ApkPath) } else { @("install", "-r", "-t", $ApkPath) }
+
 if ($DryRun) {
-    Write-Host "      [DryRun] Would run: adb -s $($target.Serial) install -r -t `"$ApkPath`"" -ForegroundColor Cyan
-    if (-not $NoLaunch) {
-        Write-Host "      [DryRun] Would launch: $MainActivity" -ForegroundColor Cyan
+    Write-Host "      [DryRun] Would run: adb -s $($target.Serial) $($installFlags -join ' ')" -ForegroundColor Cyan
+} else {
+    & $Adb -s $target.Serial @installFlags
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host ""
+        Write-Host "ERROR: Installation failed (exit code $LASTEXITCODE)." -ForegroundColor Red
+        Write-Host "If your phone already has a differently signed build installed, uninstall it first and run this again." -ForegroundColor Yellow
+        exit $LASTEXITCODE
     }
-    Write-Host ""
-    Write-Host "DryRun completed cleanly." -ForegroundColor Green
-    exit 0
 }
 
-& $Adb -s $target.Serial install -r -t $ApkPath
-if ($LASTEXITCODE -ne 0) {
-    Write-Host ""
-    Write-Host "ERROR: Installation failed (exit code $LASTEXITCODE)." -ForegroundColor Red
-    Write-Host "If your phone already has a differently signed build installed, uninstall it first and run this again." -ForegroundColor Yellow
-    exit $LASTEXITCODE
+# 6. Auto-complete Setup Steps 1-4 + permissions over USB via ADB
+function Invoke-AdbQuiet {
+    param([string[]]$AdbArgs)
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = (& $Adb -s $target.Serial @AdbArgs 2>&1) -join "`n"
+        return [PSCustomObject]@{
+            ExitCode = $LASTEXITCODE
+            Output   = $output.Trim()
+        }
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+}
+
+if ($SkipAutoSetup) {
+    Write-Host "[4/4] Skipping automatic USB setup (-SkipAutoSetup)." -ForegroundColor DarkGray
+} else {
+    Write-Host "[4/4] Auto-completing Setup Steps 1-4 & permissions over USB..." -ForegroundColor White
+    if ($DryRun) {
+        Write-Host "      [DryRun] Would enable Accessibility, Notification Access, Battery Unrestricted, Private DNS, and grant permissions." -ForegroundColor Cyan
+    } else {
+        # Step 1: Accessibility Service (preserve any existing services)
+        $curAcc = (Invoke-AdbQuiet @("shell", "settings", "get", "secure", "enabled_accessibility_services")).Output
+        $existingServices = @()
+        if (-not [string]::IsNullOrWhiteSpace($curAcc) -and $curAcc -ne "null") {
+            $existingServices = $curAcc -split ":" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        }
+        $alreadyHasAcc = $false
+        foreach ($svc in $existingServices) {
+            if ($svc -eq $AccessibilityComponent -or $svc -eq "$PackageName/.service.GuardianAccessibilityService") {
+                $alreadyHasAcc = $true
+                break
+            }
+        }
+        $mergedAcc = if ($alreadyHasAcc) {
+            $existingServices -join ":"
+        } elseif ($existingServices.Count -gt 0) {
+            ($existingServices + $AccessibilityComponent) -join ":"
+        } else {
+            $AccessibilityComponent
+        }
+        $r1a = Invoke-AdbQuiet @("shell", "settings", "put", "secure", "enabled_accessibility_services", $mergedAcc)
+        $r1b = Invoke-AdbQuiet @("shell", "settings", "put", "secure", "accessibility_enabled", "1")
+        if ($r1a.ExitCode -eq 0 -and $r1b.ExitCode -eq 0) {
+            Write-Host "      [OK] Step 1: Accessibility Service enabled" -ForegroundColor Green
+        } else {
+            Write-Host "      [WARN] Step 1: Could not auto-enable Accessibility ($($r1a.Output))" -ForegroundColor Yellow
+        }
+
+        # Step 2: Notification Access
+        $r2 = Invoke-AdbQuiet @("shell", "cmd", "notification", "allow_listener", $NotificationListenerComponent)
+        if ($r2.ExitCode -eq 0) {
+            Write-Host "      [OK] Step 2: Notification Access granted" -ForegroundColor Green
+        } else {
+            Write-Host "      [WARN] Step 2: Could not auto-grant Notification Access ($($r2.Output))" -ForegroundColor Yellow
+        }
+
+        # Step 3: Battery Unrestricted
+        $r3a = Invoke-AdbQuiet @("shell", "dumpsys", "deviceidle", "whitelist", "+$PackageName")
+        $r3b = Invoke-AdbQuiet @("shell", "cmd", "appops", "set", $PackageName, "RUN_ANY_IN_BACKGROUND", "allow")
+        if ($r3a.ExitCode -eq 0) {
+            Write-Host "      [OK] Step 3: Battery Unrestricted whitelisted" -ForegroundColor Green
+        } else {
+            Write-Host "      [WARN] Step 3: Could not auto-set Battery Unrestricted ($($r3a.Output))" -ForegroundColor Yellow
+        }
+
+        # Step 4: Private DNS (CleanBrowsing Adult Filter)
+        $r4a = Invoke-AdbQuiet @("shell", "settings", "put", "global", "private_dns_mode", "hostname")
+        $r4b = Invoke-AdbQuiet @("shell", "settings", "put", "global", "private_dns_specifier", $CleanBrowsingHost)
+        if ($r4a.ExitCode -eq 0 -and $r4b.ExitCode -eq 0) {
+            Write-Host "      [OK] Step 4: Private DNS set to $CleanBrowsingHost" -ForegroundColor Green
+        } else {
+            Write-Host "      [WARN] Step 4: Could not auto-set Private DNS ($($r4a.Output))" -ForegroundColor Yellow
+        }
+
+        # Bonus: WRITE_SECURE_SETTINGS (Accessibility Self-Heal) + runtime permissions
+        $grants = @(
+            "android.permission.WRITE_SECURE_SETTINGS",
+            "android.permission.RECORD_AUDIO",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.CAMERA",
+            "android.permission.ACTIVITY_RECOGNITION"
+        )
+        $grantedOk = 0
+        foreach ($perm in $grants) {
+            $rg = Invoke-AdbQuiet @("shell", "pm", "grant", $PackageName, $perm)
+            if ($rg.ExitCode -eq 0) { $grantedOk++ }
+        }
+        Write-Host "      [OK] Granted $grantedOk/$($grants.Count) runtime & self-heal permissions (WRITE_SECURE_SETTINGS, Mic, Camera, Notifications, Steps)" -ForegroundColor Green
+    }
 }
 
 if (-not $NoLaunch) {
-    Write-Host "      Launching Android Guardian on $($target.Model)..." -ForegroundColor White
-    & $Adb -s $target.Serial shell am start -n $MainActivity | Out-Null
+    if ($DryRun) {
+        Write-Host "      [DryRun] Would launch: $MainActivity" -ForegroundColor Cyan
+    } else {
+        Write-Host "      Launching Android Guardian on $($target.Model)..." -ForegroundColor White
+        Invoke-AdbQuiet @("shell", "am", "start", "-n", $MainActivity) | Out-Null
+    }
 }
 
 Write-Host ""
-Write-Host "SUCCESS! Android Guardian ($apkSizeMb MB) installed on $($target.Model)." -ForegroundColor Green
+Write-Host "SUCCESS! Android Guardian [$VariantLabel] ($apkSizeMb MB) installed on $($target.Model)." -ForegroundColor Green
+if (-not $SkipAutoSetup) {
+    Write-Host ""
+    Write-Host "Remaining on-phone items (ADB cannot tap these silently):" -ForegroundColor Cyan
+    Write-Host "  - Open Setup tab -> tap 'Activate Tamper Guard' once you're ready" -ForegroundColor White
+    Write-Host "  - Step 5 (Offline Speech): tap 'Download Offline English Model' if needed" -ForegroundColor White
+    Write-Host "  - Step 6 (Samsung One UI): add Android Guardian to 'Never auto sleeping apps'" -ForegroundColor White
+    Write-Host "  - Optional: run ADB_Provisioning.bat if you also want Device Owner mode" -ForegroundColor DarkGray
+}
 exit 0

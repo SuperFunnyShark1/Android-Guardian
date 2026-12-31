@@ -49,6 +49,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Sign local deployment builds with the local Android debug keystore so
+            // app-release.apk installs directly over USB and upgrades cleanly alongside
+            // debug builds while keeping BuildConfig.DEBUG=false and testOnly removed.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -607,11 +607,7 @@ private fun GuardianTabContent(
                 onSubmitSpoken = { t, d -> viewModel.submitSpokenTranscript(t, d) },
                 onSkipMicOnce = { viewModel.skipMicOnce() },
                 onDevSkip = { viewModel.devSkipStep() },
-                onCancel = { viewModel.cancelChallenge() },
-                onVerifyExternalProof = { payload, isNfc ->
-                    viewModel.verifyExternalProof(payload, isNfc).accepted
-                },
-                onIssueStubProof = { viewModel.issueStubExternalProof() }
+                onCancel = { viewModel.cancelChallenge() }
             )
         }
         TAB_YT_REELS -> {
@@ -668,6 +664,7 @@ private fun GuardianTabContent(
                 onToggleThemeSound = onToggleThemeSound,
                 onRefreshSetupChecks = { viewModel.refreshServicePermissions() },
                 onActivateTamperGuard = { viewModel.activateTamperGuardIfVerified() },
+                onSetOneUiNeverSleepingConfirmed = { viewModel.setOneUiNeverSleepingConfirmed(it) },
                 onRequestUninstall = {
                     viewModel.startChallenge("uninstall", "launch_uninstaller", "Uninstall Android Guardian")
                     onSelectTab(TAB_CHALLENGE)

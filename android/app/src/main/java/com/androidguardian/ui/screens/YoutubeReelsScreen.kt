@@ -268,19 +268,7 @@ fun YoutubeReelsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("YouTube Alternative Anti-Bypass", style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(
-                        onClick = onRefreshBypassScan,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent)
-                    ) {
-                        Text("Re-scan")
-                    }
-                }
+                Text("YouTube Alternative Anti-Bypass", style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = "Blocks ReVanced, Vanced, NewPipe, LibreTube, Grayjay, SmartTube, MicroG/GmsCore, custom YouTube intent handlers, and 49 Invidious/Piped proxy domains.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -309,7 +297,7 @@ fun YoutubeReelsScreen(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
                             if (vpnActive) {
@@ -328,9 +316,17 @@ fun YoutubeReelsScreen(
                                     vpnPermissionLauncher.launch(prep)
                                 }
                             }
-                        }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(if (vpnActive) "Stop Local DNS Filter" else "Start Local DNS Filter (VPN)")
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshBypassScan,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = semantics.accent),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Re-scan YouTube Alternatives")
                     }
                 }
 

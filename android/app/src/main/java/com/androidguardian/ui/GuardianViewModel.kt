@@ -615,8 +615,13 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             return false
         }
         repository.mutateState { it.copy(setupCompleted = true) }
-        _bannerMessage.value = "All 4 setup steps verified — Tamper Guard is now active."
+        _bannerMessage.value = "Core setup steps verified — Tamper Guard is now active."
         return true
+    }
+
+    fun setOneUiNeverSleepingConfirmed(confirmed: Boolean) {
+        repository.mutateState { it.copy(oneUiNeverSleepingConfirmed = confirmed) }
+        refreshSetupCheck()
     }
 
     fun refreshServicePermissions() {
