@@ -9,6 +9,12 @@
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 
+# ONNX Runtime Mobile (native JNI FindClass / GetMethodID in libonnxruntime4j_jni.so)
+# Required for YouTube CatGuard (OnnxCatGuardClassifier) & Photo Verification (OnnxMobileClipPhotoVerifier)
+-keep class ai.onnxruntime.** { *; }
+-keepclassmembers class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
 # OkHttp
 -dontwarn okhttp3.internal.platform.**
 -dontwarn org.conscrypt.**
