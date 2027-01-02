@@ -1,8 +1,9 @@
-param(
+﻿param(
     [ValidateSet("", "user", "dev", "release", "debug")]
     [string]$Variant = "",
     [switch]$ForceBuild,
     [switch]$SkipAutoSetup,
+    [switch]$SkipRestoreAssets,
     [switch]$NoLaunch,
     [switch]$DryRun
 )
@@ -83,7 +84,8 @@ if (-not (Test-Path $Adb)) {
 if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME) -or -not (Test-Path (Join-Path $env:JAVA_HOME "bin\java.exe"))) {
     $jbrCandidates = @(
         "C:\Program Files\Android\Android Studio\jbr",
-        "C:\Program Files\Android\Android Studio\jre"
+        "C:\Program Files\Android\Android Studio\jre",
+        "D:\Android\Android Studio\jbr"
     )
     # Android Studio records its real install folder here when it is not in the default location
     $studioPath = (Get-ItemProperty "HKLM:\SOFTWARE\Android Studio" -ErrorAction SilentlyContinue).Path
@@ -97,9 +99,46 @@ if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME) -or -not (Test-Path (Join-Path 
 }
 
 if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME) -or -not (Test-Path (Join-Path $env:JAVA_HOME "bin\java.exe"))) {
-    Write-Host "ERROR: Could not find Java (JAVA_HOME / Android Studio JBR)." -ForegroundColor Red
+    Write-Host "ERROR: Could not find JDK 17+ (JAVA_HOME / Android Studio JBR)." -ForegroundColor Red
+    Write-Host "Install Android Studio (includes JBR) or: winget install --id Microsoft.OpenJDK.17 -e" -ForegroundColor Yellow
     exit 2
 }
+
+# 2b. Verify Android SDK / NDK 29.x presence & auto-restore missing gitignored assets
+$ndkDir = Join-Path $SdkRoot "ndk"
+$hasNdk29 = (Test-Path -LiteralPath $ndkDir) -and ($null -ne (Get-ChildItem -LiteralPath $ndkDir -Directory -Filter "29.*" -ErrorAction SilentlyContinue | Select-Object -First 1))
+if (-not $hasNdk29) {
+    Write-Host "WARNING: Android NDK 29.x not found under '$ndkDir'." -ForegroundColor Yellow
+    Write-Host "Install it via Android Studio SDK Manager (SDK Tools -> NDK Side by side -> 29.x) or sdkmanager." -ForegroundColor Yellow
+}
+
+$RestoreAssetsScript = Join-Path $ScriptDir "restore_assets.ps1"
+if (-not $SkipRestoreAssets -and (Test-Path -LiteralPath $RestoreAssetsScript)) {
+    $assetsRoot = Join-Path $AndroidDir "app\src\main\assets"
+    $missingAssets = @()
+    foreach ($ra in @("models\thumbnail_cnn.onnx", "models\text_encoder.onnx", "mobileclip2\mobileclip2_s2_visual_int8_dynamic.onnx")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $assetsRoot $ra))) { $missingAssets += $ra }
+    }
+    $audioDirCheck = Join-Path $assetsRoot "audio"
+    if (-not (Test-Path -LiteralPath $audioDirCheck) -or ((Get-ChildItem -LiteralPath $audioDirCheck -Filter "*.ogg" -File -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0)) {
+        $missingAssets += "audio\*.ogg"
+    }
+    if ($missingAssets.Count -gt 0) {
+        if ($DryRun) {
+            Write-Host "[DryRun] Missing $($missingAssets.Count) gitignored asset item(s) — would invoke scripts\restore_assets.ps1" -ForegroundColor Cyan
+        } else {
+            Write-Host "Missing $($missingAssets.Count) gitignored asset item(s); running scripts\restore_assets.ps1 ..." -ForegroundColor White
+            & $RestoreAssetsScript
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "ERROR: Automatic asset restore failed (exit $LASTEXITCODE). Pass -SkipRestoreAssets to proceed without them." -ForegroundColor Red
+                exit $LASTEXITCODE
+            }
+        }
+    }
+}
+
+Write-Host "NOTE: Signing keystore check — release/debug builds sign with your local Android debug keystore (%USERPROFILE%\.android\debug.keystore)." -ForegroundColor DarkGray
+Write-Host "      When updating an existing phone install in place, the signing keystore must match the installed APK." -ForegroundColor DarkGray
 
 # 3. Detect connected physical Android phone (explicitly ignoring emulators)
 Write-Host "[1/4] Looking for your physical phone over USB..." -ForegroundColor White
@@ -173,7 +212,21 @@ Write-Host "      Found: $($target.Model) (Serial: $($target.Serial))" -Foregrou
 $arm64RustLib = Join-Path $AndroidDir "app\src\main\jniLibs\arm64-v8a\libguardian_bridge.so"
 if (-not (Test-Path $arm64RustLib)) {
     Write-Host "WARNING: Native Rust library missing ($arm64RustLib)." -ForegroundColor Yellow
-    Write-Host "Run scripts\build_rust_android.ps1 first if the build fails." -ForegroundColor Yellow
+    $hasCargo = $null -ne (Get-Command cargo -ErrorAction SilentlyContinue)
+    $hasCargoNdk = $null -ne (Get-Command cargo-ndk -ErrorAction SilentlyContinue)
+    $hasRustup = $null -ne (Get-Command rustup -ErrorAction SilentlyContinue)
+    if (-not $hasCargo -or -not $hasRustup) {
+        Write-Host "  Install Rust:              winget install --id Rustlang.Rustup -e" -ForegroundColor Yellow
+    } else {
+        $installedTargets = (& rustup target list --installed 2>$null) -join " "
+        if ($installedTargets -notmatch "aarch64-linux-android" -or $installedTargets -notmatch "x86_64-linux-android") {
+            Write-Host "  Add Android Rust targets:  rustup target add aarch64-linux-android x86_64-linux-android" -ForegroundColor Yellow
+        }
+    }
+    if (-not $hasCargoNdk) {
+        Write-Host "  Install cargo-ndk:         cargo install cargo-ndk" -ForegroundColor Yellow
+    }
+    Write-Host "  Then build native libs:    powershell -ExecutionPolicy Bypass -File .\scripts\build_rust_android.ps1" -ForegroundColor Yellow
 }
 
 $needsBuild = $true

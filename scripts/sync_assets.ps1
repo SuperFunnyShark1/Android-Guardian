@@ -1,5 +1,6 @@
 param(
-    [string]$SourceRepo = ""
+    [string]$SourceRepo = "",
+    [switch]$NoPack
 )
 
 $ErrorActionPreference = "Stop"
@@ -187,3 +188,18 @@ if ($audioFail -gt 0 -or $artFail -gt 0 -or $modelFail -gt 0) {
     exit 1
 }
 Write-Host "Asset sync complete."
+
+if (-not $NoPack) {
+    $PackScript = Join-Path $ScriptDir "pack_assets.ps1"
+    if (Test-Path -LiteralPath $PackScript) {
+        Write-Host "Updating cloud asset backup via pack_assets.ps1 (pass -NoPack to skip)..."
+        try {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PackScript
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "pack_assets.ps1 exited with code $LASTEXITCODE (non-fatal; local sync succeeded)."
+            }
+        } catch {
+            Write-Warning "pack_assets.ps1 failed (non-fatal): $($_.Exception.Message)"
+        }
+    }
+}

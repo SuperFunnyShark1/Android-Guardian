@@ -41,3 +41,9 @@ keystore.properties
 # Temp logs & scratch
 *.log
 tmp/
+
+# Local cloud backup config & rclone secrets
+backup_config.json
+rclone.conf
+rclone.conf.enc
+client_secret_*.json

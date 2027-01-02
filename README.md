@@ -14,6 +14,8 @@ Double-click **`Install_to_Phone.bat`** (runs [`scripts/install_to_phone.ps1`](s
   1. **Real User Version (`Release`)** — Production deployment build with R8 minification and **every developer/test button removed**.
   2. **Developer Version (`Debug`)** — Includes `DEV` skip, simulation, and fast-uninstall testing buttons.
 - **Auto-detects your physical USB phone** (ignoring Android emulators) and installs the APK.
+- **Auto-restores missing gitignored assets** (`.onnx` models, `.ogg` quote clips) via `scripts/restore_assets.ps1` before building (pass `-SkipRestoreAssets` to skip), and warns clearly if JDK 17+, Android NDK `29.x`, Rust Android targets, or `cargo-ndk` are missing.
+- **Signing keystore reminder:** Release and debug builds both sign with your local Android debug keystore (`%USERPROFILE%\.android\debug.keystore`). When updating an existing phone install in place, the keystore must match the installed APK.
 - **Automatically completes Setup Steps 1–4 & permissions over USB**:
   - **Step 1:** Enables the Accessibility Service (preserving any existing accessibility services)
   - **Step 2:** Grants Notification Access (`GuardianNotificationListenerService`)
@@ -138,12 +140,44 @@ flowchart TD
 
 - **Android Studio / SDK** (API 36 platform, NDK `29.x`, JDK 17+)
 - **Rust toolchain** (`cargo`, `rustup` targets `aarch64-linux-android` & `x86_64-linux-android`) and `cargo-ndk`
-- **(Optional)** Local asset pack synced into `android/app/src/main/assets/{audio,artworks,models}` via `scripts/sync_assets.ps1` (large `.onnx` models, `.ogg` clips, and compiled `.so` artifacts are gitignored); see [docs/MOBILECLIP2_INTEGRATION.md](docs/MOBILECLIP2_INTEGRATION.md) for dropping in `mobileclip2_s2_visual.onnx`.
+- **(Optional)** Local asset pack synced into `android/app/src/main/assets/{audio,models,mobileclip2}` via `scripts/sync_assets.ps1` or restored automatically from cloud storage via `scripts/restore_assets.ps1` (large `.onnx` models, `.ogg` clips, `golden_test_vectors.json`, and compiled `.so` artifacts are gitignored; artworks are tracked in git). See [docs/MOBILECLIP2_INTEGRATION.md](docs/MOBILECLIP2_INTEGRATION.md) for `mobileclip2_s2_visual_int8_dynamic.onnx`.
 
 ### 1. Sync Large Local Assets (Optional)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sync_assets.ps1
+# Pass -NoPack to skip automatically updating the cloud asset backup afterward
+```
+
+---
+
+## Fresh-PC Restore & Cloud Backups (`rclone`)
+
+Large gitignored ML models and audio clips (`android-guardian-assets.zip` + `.manifest.json`) and whole-repo git history (`android-guardian-repo.bundle` + `.repo-meta.json`) are backed up separately to `gdrive:GuardianAssets` (primary) and `onedrive:GuardianAssets` (latest-only overwrite). See [RESTORE_FROM_ZERO.md](RESTORE_FROM_ZERO.md) for the complete checklist.
+
+1. **Install `rclone` & restore encrypted remote config (one time per PC):**
+   ```powershell
+   winget install --id Rclone.Rclone -e
+   # Download rclone.conf.enc + restore_rclone_conf.ps1 from Google Drive / OneDrive (GuardianAssets)
+   powershell -ExecutionPolicy Bypass -File .\restore_rclone_conf.ps1
+   ```
+2. **Get the code** (clone from GitHub, or restore from `android-guardian-repo.bundle`):
+   ```powershell
+   git clone https://github.com/SuperFunnyShark1/Android-Guardian.git
+   # Offline / bundle alternative:
+   # rclone copyto gdrive:GuardianAssets/android-guardian-repo.bundle .\android-guardian-repo.bundle
+   # git clone .\android-guardian-repo.bundle Android-Guardian
+   ```
+3. **Restore assets & install:** Run `Install_to_Phone.bat` (auto-calls `scripts\restore_assets.ps1` when assets are missing; pass `-SkipRestoreAssets` to skip). Remember the Release/Debug signing keystore note above when updating an existing phone install, and complete the remaining manual phone taps (USB Debugging, **Activate Tamper Guard**, **Step 5** offline speech model, and temporary account removal only if setting Device Owner).
+
+**Day-to-day backup commands** (configured via gitignored `backup_config.json`, copied from `backup_config.example.json`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\pack_assets.ps1          # pack + upload changed assets (flags: -DryRun, -Force, -SkipUpload)
+powershell -ExecutionPolicy Bypass -File .\scripts\restore_assets.ps1       # verify or restore assets (flags: -DryRun, -Force)
+powershell -ExecutionPolicy Bypass -File .\scripts\backup_repo.ps1          # create & upload git bundle (flags: -DryRun, -Force, -SkipUpload)
+powershell -ExecutionPolicy Bypass -File .\scripts\install_backup_hook.ps1  # optional non-fatal post-commit hook (-Uninstall to remove)
+powershell -ExecutionPolicy Bypass -File .\scripts\backup_rclone_conf.ps1   # encrypt & upload rclone.conf.enc (interactive passphrase prompt)
 ```
 
 ### Refresh the Adult Blocklist (Every Month or Two)
