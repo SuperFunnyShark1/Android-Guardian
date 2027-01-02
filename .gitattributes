@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Verified by SHA-256 (bundle.json): must be byte-identical on every platform
+android/app/src/main/assets/rules.toml text eol=lf
+android/app/src/main/assets/tokenizer.json text eol=lf
+android/app/src/main/assets/bundle.json text eol=lf
