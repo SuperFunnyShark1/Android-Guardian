@@ -67,6 +67,8 @@ $SdkRoot = if ($env:ANDROID_HOME) {
 } else {
     Join-Path $env:LOCALAPPDATA "Android\Sdk"
 }
+# Gradle needs this too: without local.properties it only finds the SDK through ANDROID_HOME
+if (Test-Path -LiteralPath $SdkRoot) { $env:ANDROID_HOME = $SdkRoot }
 
 $Adb = Join-Path $SdkRoot "platform-tools\adb.exe"
 if (-not (Test-Path $Adb)) {
