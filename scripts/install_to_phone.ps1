@@ -137,8 +137,32 @@ if (-not $SkipRestoreAssets -and (Test-Path -LiteralPath $RestoreAssetsScript)) 
     }
 }
 
-Write-Host "NOTE: Signing keystore check — release/debug builds sign with your local Android debug keystore (%USERPROFILE%\.android\debug.keystore)." -ForegroundColor DarkGray
-Write-Host "      When updating an existing phone install in place, the signing keystore must match the installed APK." -ForegroundColor DarkGray
+# 2c. Require the permanent signing keystore (never fall back to debug.keystore)
+. (Join-Path $ScriptDir "keystore_common.ps1")
+$KeystorePropsPath = Join-Path $AndroidDir "keystore.properties"
+function Get-MissingSigningFiles {
+    $storeFile = Get-KeystoreStoreFile -AndroidDir $AndroidDir
+    return @(@($KeystorePropsPath, $storeFile) | Where-Object { -not (Test-Path -LiteralPath $_) })
+}
+
+$missingSigning = @(Get-MissingSigningFiles)
+if ($missingSigning.Count -gt 0) {
+    Write-Host "Permanent signing key is not set up. Missing: $($missingSigning -join ', ')" -ForegroundColor Yellow
+    if ($SkipRestoreAssets) {
+        Write-Host "ERROR: -SkipRestoreAssets was passed, so the key was not restored. Run scripts\restore_keystore.ps1 first." -ForegroundColor Red
+        exit 1
+    }
+    if ($DryRun) {
+        Write-Host "[DryRun] Would invoke scripts\restore_keystore.ps1" -ForegroundColor Cyan
+    } else {
+        & (Join-Path $ScriptDir "restore_keystore.ps1")
+        $missingSigning = @(Get-MissingSigningFiles)
+        if ($LASTEXITCODE -ne 0 -or $missingSigning.Count -gt 0) {
+            Write-Host "ERROR: The signing key was not restored. Nothing was built or installed." -ForegroundColor Red
+            exit 1
+        }
+    }
+}
 
 # 3. Detect connected physical Android phone (explicitly ignoring emulators)
 Write-Host "[1/4] Looking for your physical phone over USB..." -ForegroundColor White
@@ -239,6 +263,8 @@ if (-not $ForceBuild -and (Test-Path $ApkPath)) {
         (Join-Path $AndroidDir "build.gradle.kts"),
         (Join-Path $AndroidDir "settings.gradle.kts"),
         (Join-Path $AndroidDir "gradle\libs.versions.toml"),
+        $KeystorePropsPath,
+        (Get-KeystoreStoreFile -AndroidDir $AndroidDir),
         (Join-Path $AndroidDir "wear-contract\src")
     )
     $newerFile = $null
@@ -290,6 +316,46 @@ $apkName = Split-Path -Leaf $ApkPath
 $apkSizeMb = if (Test-Path $ApkPath) { "{0:N2}" -f ((Get-Item $ApkPath).Length / 1MB) } else { "?.??" }
 Write-Host "      APK ready: $apkName ($apkSizeMb MB)" -ForegroundColor DarkGray
 
+# 4b. Check the APK signature before it can reach the phone
+if ($DryRun) {
+    Write-Host "      [DryRun] Would check the APK signer against android\expected_cert_sha256.txt" -ForegroundColor Cyan
+} else {
+    $apksigner = Join-Path $SdkRoot "build-tools\36.0.0\apksigner.bat"
+    if (-not (Test-Path -LiteralPath $apksigner)) {
+        $apksigner = Get-ChildItem -Path (Join-Path $SdkRoot "build-tools\*\apksigner.bat") -ErrorAction SilentlyContinue |
+            Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+    }
+    if (-not $apksigner) {
+        Write-Host "ERROR: apksigner.bat not found. Install Android SDK Build-Tools 36.0.0 in Android Studio. Nothing was installed." -ForegroundColor Red
+        exit 2
+    }
+    $expectedCert = Get-ExpectedCertSha256 -AndroidDir $AndroidDir
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $certInfo = (& $apksigner verify --print-certs $ApkPath 2>$null) -join "`n"
+    $certExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+
+    $signerCert = if ($certInfo -match 'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]{64})') { $Matches[1].ToLowerInvariant() } else { "" }
+    $certProblem = if ($certExit -ne 0 -or -not $signerCert) {
+        "its signature could not be verified"
+    } elseif ($certInfo -match 'CN=Android Debug') {
+        "it is signed with a debug.keystore (CN=Android Debug)"
+    } elseif ($expectedCert -and $signerCert -ne $expectedCert) {
+        "it is signed with the wrong key`n  expected $expectedCert`n  found    $signerCert"
+    } else { "" }
+    if ($certProblem) {
+        Write-Host "ERROR: $apkName was NOT installed: $certProblem" -ForegroundColor Red
+        Write-Host "Check android\keystore.properties (scripts\restore_keystore.ps1 -Force restores the right key), then run again with -ForceBuild." -ForegroundColor Yellow
+        exit 1
+    }
+    if ($expectedCert) {
+        Write-Host "      Signature OK: matches android\expected_cert_sha256.txt" -ForegroundColor Green
+    } else {
+        Write-Host "      WARNING: android\expected_cert_sha256.txt is missing; signer is $signerCert" -ForegroundColor Yellow
+    }
+}
+
 # 5. Install APK to physical phone
 Write-Host "[3/4] Installing $VariantLabel to $($target.Model) ($($target.Serial))..." -ForegroundColor White
 $installFlags = if ($IsRelease) { @("install", "-r", $ApkPath) } else { @("install", "-r", "-t", $ApkPath) }
@@ -297,12 +363,20 @@ $installFlags = if ($IsRelease) { @("install", "-r", $ApkPath) } else { @("insta
 if ($DryRun) {
     Write-Host "      [DryRun] Would run: adb -s $($target.Serial) $($installFlags -join ' ')" -ForegroundColor Cyan
 } else {
-    & $Adb -s $target.Serial @installFlags
-    if ($LASTEXITCODE -ne 0) {
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $installOutput = & $Adb -s $target.Serial @installFlags 2>&1 | ForEach-Object { Write-Host "      $_"; "$_" }
+    $installExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if ($installExit -ne 0) {
         Write-Host ""
-        Write-Host "ERROR: Installation failed (exit code $LASTEXITCODE)." -ForegroundColor Red
-        Write-Host "If your phone already has a differently signed build installed, uninstall it first and run this again." -ForegroundColor Yellow
-        exit $LASTEXITCODE
+        Write-Host "ERROR: Installation failed (exit code $installExit)." -ForegroundColor Red
+        if (($installOutput -join "`n") -match "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
+            Write-Host "The app on your phone was signed with a different key (for example an old debug.keystore), so it cannot be updated in place." -ForegroundColor Yellow
+            Write-Host "One time only: in the app, tap 'Uninstall Android Guardian' and finish its challenge, then run this again." -ForegroundColor Yellow
+            Write-Host "This erases the app's settings. If you used Device Owner, run ADB_Provisioning.bat again afterwards." -ForegroundColor Yellow
+        }
+        exit $installExit
     }
 }
 

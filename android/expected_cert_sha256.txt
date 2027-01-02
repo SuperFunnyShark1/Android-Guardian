@@ -1,0 +1,2 @@
+# Public SHA-256 fingerprint of the Android Guardian signing certificate (not a secret).
+28:68:CE:CC:12:2D:82:97:97:39:5F:A8:97:DE:36:67:7B:52:BD:71:03:60:3F:B0:03:26:1E:14:EB:C9:DC:61

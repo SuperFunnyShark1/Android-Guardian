@@ -15,7 +15,7 @@ Double-click **`Install_to_Phone.bat`** (runs [`scripts/install_to_phone.ps1`](s
   2. **Developer Version (`Debug`)** — Includes `DEV` skip, simulation, and fast-uninstall testing buttons.
 - **Auto-detects your physical USB phone** (ignoring Android emulators) and installs the APK.
 - **Auto-restores missing gitignored assets** (`.onnx` models, `.ogg` quote clips) via `scripts/restore_assets.ps1` before building (pass `-SkipRestoreAssets` to skip), and warns clearly if JDK 17+, Android NDK `29.x`, Rust Android targets, or `cargo-ndk` are missing.
-- **Signing keystore reminder:** Release and debug builds both sign with your local Android debug keystore (`%USERPROFILE%\.android\debug.keystore`). When updating an existing phone install in place, the keystore must match the installed APK.
+- **Checks the signing key:** every build is signed with one permanent key shared by all your PCs, so updates install over the existing app. If the key is missing, the script runs `scripts/restore_keystore.ps1`. It refuses to install an APK signed with any other key. See [Signing Key](#signing-key).
 - **Automatically completes Setup Steps 1–4 & permissions over USB**:
   - **Step 1:** Enables the Accessibility Service (preserving any existing accessibility services)
   - **Step 2:** Grants Notification Access (`GuardianNotificationListenerService`)
@@ -128,6 +128,9 @@ flowchart TD
 │   └── uniffi-bindgen/             # Workspace-scoped Kotlin UniFFI binding generator
 └── scripts/
     ├── build_rust_android.ps1      # Builds arm64-v8a + x86_64 .so (16 KB ELF aligned) & regenerates UniFFI KT
+    ├── backup_keystore.ps1         # Encrypts & uploads the permanent signing keystore
+    ├── restore_keystore.ps1        # Restores & verifies the keystore, creates keystore.properties
+    ├── keystore_common.ps1         # Helpers shared by the keystore and install scripts
     ├── sync_assets.ps1             # Syncs & SHA-256 verifies Ogg audio, WebP artworks, and ONNX models
     ├── update_adult_blocklist.ps1  # Downloads the latest adult domain lists & rebuilds adult_domains.bin
     ├── adult_blocklist_exclude.txt # Domains on those lists that are not pornography
@@ -168,7 +171,7 @@ Large gitignored ML models and audio clips (`android-guardian-assets.zip` + `.ma
    # rclone copyto gdrive:GuardianAssets/android-guardian-repo.bundle .\android-guardian-repo.bundle
    # git clone .\android-guardian-repo.bundle Android-Guardian
    ```
-3. **Restore assets & install:** Run `Install_to_Phone.bat` (auto-calls `scripts\restore_assets.ps1` when assets are missing; pass `-SkipRestoreAssets` to skip). Remember the Release/Debug signing keystore note above when updating an existing phone install, and complete the remaining manual phone taps (USB Debugging, **Activate Tamper Guard**, **Step 5** offline speech model, and temporary account removal only if setting Device Owner).
+3. **Restore assets & install:** Run `Install_to_Phone.bat` (auto-calls `scripts\restore_assets.ps1` when assets are missing; pass `-SkipRestoreAssets` to skip). It also calls `scripts\restore_keystore.ps1` when the signing key is missing. Then complete the remaining manual phone taps (USB Debugging, **Activate Tamper Guard**, **Step 5** offline speech model, and temporary account removal only if setting Device Owner).
 
 **Day-to-day backup commands** (configured via gitignored `backup_config.json`, copied from `backup_config.example.json`):
 
@@ -178,7 +181,29 @@ powershell -ExecutionPolicy Bypass -File .\scripts\restore_assets.ps1       # ve
 powershell -ExecutionPolicy Bypass -File .\scripts\backup_repo.ps1          # create & upload git bundle (flags: -DryRun, -Force, -SkipUpload)
 powershell -ExecutionPolicy Bypass -File .\scripts\install_backup_hook.ps1  # optional non-fatal post-commit hook (-Uninstall to remove)
 powershell -ExecutionPolicy Bypass -File .\scripts\backup_rclone_conf.ps1   # encrypt & upload rclone.conf.enc (interactive passphrase prompt)
+powershell -ExecutionPolicy Bypass -File .\scripts\backup_keystore.ps1      # encrypt & upload the signing keystore (flags: -DryRun, -SkipUpload)
+powershell -ExecutionPolicy Bypass -File .\scripts\restore_keystore.ps1     # restore the signing keystore (flags: -DryRun, -Force, -InputPath)
 ```
+
+### Signing Key
+
+Android only updates an installed app in place when the new APK has the same signing key, and the watch app can only talk to a phone app signed with the same key. Debug and release builds of `:app` and `:wear` therefore all use one permanent key:
+
+| File | Purpose | In Git? |
+|---|---|---|
+| `%USERPROFILE%\.android\android-guardian-release.jks` | The private key. If it is lost, the app can never be updated in place again. | **Never** |
+| `android\keystore.properties` | Keystore location and passwords (template: `android\keystore.properties.example`) | **Never** |
+| `android\expected_cert_sha256.txt` | Public certificate fingerprint used to check every build | Yes |
+
+- **On a new PC**, run `scripts\restore_keystore.ps1`. It asks for the backup passphrase and the keystore password, checks the fingerprint, and creates `keystore.properties`.
+- **Back up** with `scripts\backup_keystore.ps1` after creating or changing the key. Keep both passwords in a password manager: the backup cannot be opened without them.
+- **There is no fallback to `debug.keystore`.** Without the key, Gradle stops before building an APK. JVM unit tests still run.
+- **Check an APK by hand** (the digest must match `android\expected_cert_sha256.txt`, ignoring colons and case):
+  ```powershell
+  & "$env:LOCALAPPDATA\Android\Sdk\build-tools\36.0.0\apksigner.bat" verify --print-certs android\app\build\outputs\apk\release\app-release.apk
+  ```
+- **Phones with a build signed by an old `debug.keystore`** need one reinstall: tap **Uninstall Android Guardian** in the app, finish its challenge, then run `Install_to_Phone.bat` (and `ADB_Provisioning.bat` if you use Device Owner).
+- **If you raise `versionCode`**, commit it. A PC building an older checkout would otherwise fail with `INSTALL_FAILED_VERSION_DOWNGRADE`.
 
 ### Refresh the Adult Blocklist (Every Month or Two)
 
@@ -197,6 +222,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_rust_android.ps1
 ```
 
 ### 3. Build the Android APK
+
+Building an APK needs the permanent [signing key](#signing-key).
 
 ```powershell
 $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'

@@ -45,14 +45,26 @@ android {
         }
     }
 
+    signingConfigs {
+        // Permanent key from android/keystore.properties (see the root build.gradle.kts)
+        create("guardian") {
+            @Suppress("UNCHECKED_CAST")
+            val signing = rootProject.extra["guardianSigning"] as Map<String, String>?
+            if (signing != null) {
+                storeFile = file(signing.getValue("storeFile"))
+                storePassword = signing.getValue("storePassword")
+                keyAlias = signing.getValue("keyAlias")
+                keyPassword = signing.getValue("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Sign local deployment builds with the local Android debug keystore so
-            // app-release.apk installs directly over USB and upgrades cleanly alongside
-            // debug builds while keeping BuildConfig.DEBUG=false and testOnly removed.
-            signingConfig = signingConfigs.getByName("debug")
+            // Same key as debug, so either build installs over the other
+            signingConfig = signingConfigs.getByName("guardian")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -60,6 +72,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("guardian")
         }
     }
 

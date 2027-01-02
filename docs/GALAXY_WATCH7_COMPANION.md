@@ -19,7 +19,7 @@ The `:wear` module is a lightweight Wear OS companion app for **Android Guardian
 
 Wear OS Data Layer messaging **requires** the phone (`:app`) and watch (`:wear`) APKs to share:
 - The **exact same `applicationId`**: `com.androidguardian`
-- The **exact same signing certificate** (both signed with the debug keystore during development, or both signed with the exact same release keystore for production)
+- The **exact same signing certificate** (debug and release builds of both modules use the permanent key from `android/keystore.properties`; see "Signing Key" in the README)
 - Distinct `versionCode` values (`:app` uses `1`, `:wear` uses `1_000_001`)
 - Capability advertisement: `:wear` declares `guardian_watch_companion` in `wear/src/main/res/values/wear.xml`, which `:app` queries via `CapabilityClient` (`WearCompanionClient`).
 

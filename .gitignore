@@ -36,7 +36,14 @@ android/app/src/debug/assets/mobileclip2/
 *.key
 *.jks
 *.keystore
+*.p12
+*.pfx
 keystore.properties
+android/keystore.properties
+# Encrypted or temporary keystore backups (they live in cloud storage, not in Git)
+*.jks.*
+*.keystore.*
+*.p12.*
 
 # Temp logs & scratch
 *.log
