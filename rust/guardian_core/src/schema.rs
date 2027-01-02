@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const DEFAULT_REELS_DAILY_LIMIT: u32 = 40;
+pub const DEFAULT_REELS_DAILY_LIMIT: u32 = 22;
 
 /// Default Android package IDs blocked by Android Guardian.
 pub const DEFAULT_BLOCKED_PACKAGES: &[&str] = &[

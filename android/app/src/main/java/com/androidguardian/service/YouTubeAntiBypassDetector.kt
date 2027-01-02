@@ -165,12 +165,25 @@ object YouTubeAntiBypassDetector {
         allowedPackages: Set<String>,
         isSystemApp: Boolean = false
     ): Boolean {
-        val lower = packageName.trim().lowercase()
+        return isShieldedLower(
+            lower = packageName.trim().lowercase(),
+            browsersLower = browserPackages.mapTo(HashSet()) { it.lowercase() },
+            allowedLower = allowedPackages.mapTo(HashSet()) { it.lowercase() },
+            isSystemApp = isSystemApp
+        )
+    }
+
+    private fun isShieldedLower(
+        lower: String,
+        browsersLower: Set<String>,
+        allowedLower: Set<String>,
+        isSystemApp: Boolean
+    ): Boolean {
         if (lower.isEmpty()) return true
         if (lower in SAFE_SHIELD_EXACT_PACKAGES) return true
-        if (lower in browserPackages.map { it.lowercase() }) return true
+        if (lower in browsersLower) return true
         if (lower in KNOWN_BROWSER_PACKAGES) return true
-        if (lower in allowedPackages.map { it.lowercase() }) return true
+        if (lower in allowedLower) return true
         if (SAFE_SYSTEM_PREFIXES.any { lower.startsWith(it) }) return true
         if (isSystemApp && (lower.startsWith("com.android.") || lower.startsWith("com.google.android.") || lower.startsWith("com.samsung."))) {
             return true
@@ -201,7 +214,7 @@ object YouTubeAntiBypassDetector {
             val pkgLower = pkg.lowercase()
             if (pkg.isEmpty() || !seenLower.add(pkgLower)) continue
 
-            if (isSafeShieldedPackage(pkg, allBrowsersLower, allowedLower, app.isSystemApp)) {
+            if (isShieldedLower(pkgLower, allBrowsersLower, allowedLower, app.isSystemApp)) {
                 continue
             }
 
@@ -250,7 +263,7 @@ object YouTubeAntiBypassDetector {
             val clean = handlerPkg.trim()
             val lower = clean.lowercase()
             if (clean.isEmpty() || !seenLower.add(lower)) continue
-            if (isSafeShieldedPackage(clean, allBrowsersLower, allowedLower, false)) continue
+            if (isShieldedLower(lower, allBrowsersLower, allowedLower, false)) continue
             autoBlocked.add(clean)
             detectedEntries.add(
                 DetectedBypassApp(
@@ -269,8 +282,18 @@ object YouTubeAntiBypassDetector {
         )
     }
 
+    @Volatile
+    private var labelCache: Map<String, String> = emptyMap()
+
     fun scanDevice(context: Context, allowedPackages: Set<String>): YouTubeBypassScanResult {
         val pm = context.packageManager
+        val browserHandlers = queryBrowserPackages(pm)
+        val ytHandlers = queryYoutubeIntentPackages(pm)
+        val browsersLower = browserHandlers.mapTo(HashSet()) { it.lowercase() }
+        val allowedLower = allowedPackages.mapTo(HashSet()) { it.lowercase() }
+        val locales = context.resources.configuration.locales.toLanguageTags()
+        val nextLabels = HashMap<String, String>()
+
         val installed = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
@@ -280,7 +303,15 @@ object YouTubeAntiBypassDetector {
             }
         }.getOrDefault(emptyList()).map { ai ->
             val isSys = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
-            val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(ai.packageName)
+            // Reading a label opens that app's resources, which dominates the scan. Shielded apps never
+            // use theirs, and other labels only change with an update (new sourceDir) or the language.
+            val label = if (isShieldedLower(ai.packageName.trim().lowercase(), browsersLower, allowedLower, isSys)) {
+                ai.packageName
+            } else {
+                val key = "${ai.packageName}|${ai.sourceDir}|$locales"
+                (labelCache[key] ?: runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(ai.packageName))
+                    .also { nextLabels[key] = it }
+            }
             InstalledAppSnapshot(
                 packageName = ai.packageName,
                 appLabel = label,
@@ -288,8 +319,7 @@ object YouTubeAntiBypassDetector {
             )
         }
 
-        val browserHandlers = queryBrowserPackages(pm)
-        val ytHandlers = queryYoutubeIntentPackages(pm)
+        labelCache = nextLabels
         return evaluateInstalledApps(
             installedApps = installed,
             youtubeIntentHandlers = ytHandlers,

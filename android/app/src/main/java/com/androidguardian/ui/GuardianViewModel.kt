@@ -649,12 +649,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         _bannerMessage.value = null
     }
 
-    fun addBlockedDomain(raw: String) {
+    fun addBlockedDomain(raw: String, hideForever: Boolean = false) {
         runCatching { normalizeDomainStr(raw) }
             .onSuccess { norm ->
                 val cur = state.value
-                if (!cur.blockedDomains.contains(norm)) {
-                    repository.mutateState { it.copy(blockedDomains = (it.blockedDomains + norm).distinct()) }
+                if (hideForever) {
+                    repository.mutateState { it.withBlockedDomain(norm, hideForever = true) }
+                    _bannerMessage.value = "Website blocked and hidden forever"
+                } else if (!cur.blockedDomains.contains(norm)) {
+                    repository.mutateState { it.withBlockedDomain(norm, hideForever = false) }
                     _bannerMessage.value = "Permanently blocked domain: $norm"
                 } else {
                     _bannerMessage.value = "Already blocked: $norm"
@@ -1086,9 +1089,7 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             }
             "remove_domain" -> {
                 val norm = targetValue.trim().lowercase()
-                repository.mutateState {
-                    it.copy(blockedDomains = it.blockedDomains.filterNot { d -> d.equals(norm, ignoreCase = true) })
-                }
+                repository.mutateState { it.withoutBlockedDomain(norm) }
                 return null
             }
             "remove_url_path" -> {

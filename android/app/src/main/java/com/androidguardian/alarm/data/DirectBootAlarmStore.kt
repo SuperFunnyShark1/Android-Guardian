@@ -109,10 +109,17 @@ class DirectBootAlarmStore(context: Context) {
 
     companion object {
         private val FILE_LOCK = Any()
-        fun readBootCount(context: Context): Long =
-            runCatching {
+
+        @Volatile
+        private var cachedBootCount = 0L
+
+        /** Cannot change while this process lives, and is read on every accessibility event and DNS query. */
+        fun readBootCount(context: Context): Long {
+            cachedBootCount.takeIf { it > 0L }?.let { return it }
+            return runCatching {
                 Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0).toLong()
-            }.getOrDefault(0L)
+            }.getOrDefault(0L).also { cachedBootCount = it }
+        }
 
         internal fun computeHmacHex(key: ByteArray, data: ByteArray): String {
             val mac = Mac.getInstance("HmacSHA256")
@@ -126,8 +133,15 @@ class DirectBootAlarmStore(context: Context) {
             return MessageDigest.isEqual(expected, actual)
         }
 
-        private fun bytesToHex(bytes: ByteArray): String =
-            bytes.joinToString("") { "%02x".format(it) }
+        private const val HEX_DIGITS = "0123456789abcdef"
+
+        private fun bytesToHex(bytes: ByteArray): String = buildString(bytes.size * 2) {
+            for (b in bytes) {
+                val v = b.toInt() and 0xFF
+                append(HEX_DIGITS[v ushr 4])
+                append(HEX_DIGITS[v and 0x0F])
+            }
+        }
 
         private fun hexToBytesOrNull(hex: String): ByteArray? {
             val clean = hex.trim()

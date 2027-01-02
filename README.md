@@ -38,6 +38,9 @@ Double-click **`ADB_Provisioning.bat`** (runs [`scripts/adb_provisioning.ps1`](s
   - Permanently locks 14 core distraction and NSFW-hosting platforms (TikTok Global & Asia, X/Twitter, Reddit, 9GAG, Patreon, Tumblr, Bluesky, Pixiv, DeviantArt, Imgur, iFunny, VK, FetLife), blocks **Telegram** (`org.telegram.messenger`) by default while allowing challenge-gated removal, and supports custom package IDs, domains, and granular URL paths (e.g., `host.com/path`).
   - Keeps the blocked apps list collapsed behind a toggle button inside **Blocklist** until expanded, and includes a dedicated **Configure Instagram Blocking** sub-section inside **Blocklist** to block search words (with case, separator, and stretched-letter derivatives without over-blocking unrelated words) and Instagram profiles by fully closing Instagram and evicting it from Recents.
   - Removing custom blocked apps (including Telegram), domains, URL paths, or Instagram search words/profiles requires completing a **5-quote challenge**.
+  - Blocks **pornography** (not mature topics in general) in the browser with a bundled index of about **630,000** known domains (`assets/adult_domains.bin`), porn-only TLDs (`.xxx`, `.porn`, …), and explicit terms in the hostname, which catches new and mirror sites no list has yet. Dating, gore, adult-shop, news and sex-education sites that the source lists also carry are removed through `scripts/adult_blocklist_exclude.txt`. This runs alongside the CleanBrowsing DNS filter, is never paused, and is not user-editable. If a blocked page comes back when the browser is reopened, it is covered by a safe page so the browser stays usable.
+  - **Hide forever:** when adding a website you can hide it, so it stays blocked but never appears in the list and cannot be removed from the app.
+  - Blocks web searches for viewing Instagram outside the app ("see instagram stories", "instagram story viewer", "see instagram profile") in browsers, the Google app and home-screen search bars. Searching just "instagram" or "instagram login" still works.
   - Enforces browser URL rules via Accessibility inspection, optional local DNS-only VPN sinkhole (`GuardianDnsVpnService`), and Chrome managed `URLBlocklist` under Device Owner.
 - **YouTube AI Guard (CatGuard) & 40m / 6h Rolling Budget**
   - Tracks foreground and background YouTube playback via `MediaSessionManager` (`GuardianNotificationListenerService`) without wake locks.
@@ -50,7 +53,7 @@ Double-click **`ADB_Provisioning.bat`** (runs [`scripts/adb_provisioning.ps1`](s
 - **6-Layer YouTube Alternative Anti-Bypass**
   - Detects and blocks patched/alternative clients (ReVanced, Vanced, NewPipe, LibreTube, Grayjay, SmartTube, MicroG/GmsCore), dynamic YouTube `ACTION_VIEW` handlers, `49` Invidious/Piped/downloader proxy domains, extension settings tampering, and wall-clock tampering (`NetClockGuard`).
 - **Fixed Instagram Reels Limit**
-  - Hard-enforces **40 Reels per 6-hour rolling window** via debounced Accessibility view tracking (`assets/reels_selectors.json`).
+  - Hard-enforces **22 Reels per 6-hour rolling window** via debounced Accessibility view tracking (`assets/reels_selectors.json`).
 - **Serious Serif Quote Challenges & Quote of the Day**
   - **338** curated quotes across Bible, Stoic, Dostoevsky, and Western Classic categories (`challenges.json`, `quote_explanations.json`), paired with **338** Ogg Vorbis audio readings and **20** public-domain Western WebP artworks (`artworks_manifest.json`).
   - Multi-step challenge verification: audio playback, no-paste segment typing with typo tolerance, Cloze recall practice, offline-preferred `SpeechRecognizer` verification, optional `TYPE_STEP_COUNTER` step-gate, and HMAC external NFC/QR proof hooks.
@@ -124,6 +127,8 @@ flowchart TD
 └── scripts/
     ├── build_rust_android.ps1      # Builds arm64-v8a + x86_64 .so (16 KB ELF aligned) & regenerates UniFFI KT
     ├── sync_assets.ps1             # Syncs & SHA-256 verifies Ogg audio, WebP artworks, and ONNX models
+    ├── update_adult_blocklist.ps1  # Downloads the latest adult domain lists & rebuilds adult_domains.bin
+    ├── adult_blocklist_exclude.txt # Domains on those lists that are not pornography
     └── sim_test.ps1                # Emulator smoke install, PSS memory, wake lock, bloat & alignment audit
 ```
 
@@ -139,6 +144,14 @@ flowchart TD
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sync_assets.ps1
+```
+
+### Refresh the Adult Blocklist (Every Month or Two)
+
+The list is fixed at build time. To pick up new sites, run this, then rebuild and reinstall the app:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\update_adult_blocklist.ps1
 ```
 
 ### 2. Build Rust Native Libraries & UniFFI Kotlin Bindings
@@ -207,9 +220,12 @@ Device Owner can be cleanly exited in-app via the challenge-gated **Release Devi
 - **Lightweight Custom Vector Icons**: Replaced `material-icons-extended` and unused `navigation-compose` with lazily-cached 24dp vector paths (`GuardianIcons`), cutting debug DEX / `.apk mmap` bloat by ~63 MB.
 - **Lazy & Auto-Unloading ONNX Runtime**: Disabled ORT CPU arena pre-allocation and idle thread spinning, switched `tokenizer.json` loading to streaming `JsonReader`, deferred `thumbnail_cnn.onnx` until needed, and added a 90-second idle session auto-unload plus lock-safe `onTrimMemory()` release.
 - **Zero-Allocation Hot Paths**: Cached parsed `QuoteBank` & compiled `RuleSet` in Rust `OnceLock`, eliminated `String` allocations in domain/URL/proxy matching, memoized browser URL & DNS decisions in Kotlin, added adaptive `1s / 10s` `MediaSession` polling, lazy `ExoPlayer` creation, `RGB_565` subsampled WebP artwork decoding on `Dispatchers.IO`, and a single shared `OkHttpClient` pool.
+- **Less Background Work**: Accessibility events from unrelated apps are dropped before any state is read, media sessions are tracked by token so callbacks and artwork metadata are not re-fetched every second, YouTube budget time is saved every 5 s instead of every second (and at once on pause, stop or limit), DNS lookups in the VPN filter run in parallel, and animated backgrounds are capped at 60 redraws per second.
 
 ---
 
 ## License
 
 MIT — see [rust/Cargo.toml](rust/Cargo.toml).
+
+`adult_domains.bin` is derived from [OISD NSFW](https://oisd.nl) and [HaGeZi NSFW](https://github.com/hagezi/dns-blocklists), both GPL-3.0. Check those terms before distributing a build that includes it.

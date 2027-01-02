@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
@@ -43,6 +44,7 @@ internal object YouTubeIdentityParser {
 
     private val BROWSER_PACKAGES = YouTubeAntiBypassDetector.KNOWN_BROWSER_PACKAGES
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
     private val YT_URL_ID_REGEX = Regex(
         """(?:youtube\.com/(?:watch\?(?:[^#\s]*&)?v=|shorts/|live/|embed/|v/|e/)|(?:m\.)?youtu\.be/)([A-Za-z0-9_-]{11})""",
@@ -50,12 +52,18 @@ internal object YouTubeIdentityParser {
     )
 
     fun normalizeTitleForDedup(title: String?): String =
-        title?.trim()?.replace(Regex("\\s+"), " ")?.lowercase().orEmpty()
+        title?.trim()?.replace(WHITESPACE_REGEX, " ")?.lowercase().orEmpty()
 
     fun isGenericDedupTitle(normTitle: String, videoId: String?): Boolean =
         normTitle.isEmpty() ||
             normTitle == "youtube video" ||
             (videoId != null && normTitle == videoId.lowercase())
+
+    /** False for apps (music, podcasts...) whose sessions [extractYouTubeMediaIdentity] always rejects. */
+    fun mayPlayYouTube(packageName: String?): Boolean {
+        val pkg = packageName?.trim().orEmpty()
+        return pkg in YOUTUBE_PACKAGES || pkg in BROWSER_PACKAGES
+    }
 
     fun extractVideoId(raw: String?): String? {
         val s = raw?.trim().orEmpty()
@@ -177,7 +185,15 @@ class YouTubeMediaTracker(
     private val inFlightTitles = HashSet<String>()
     private val pendingDebounceRunnables = HashMap<String, Runnable>()
     private val pendingUnclassifiedSecs = ConcurrentHashMap<String, Long>()
-    private val registeredCallbacks = LinkedHashMap<MediaController, MediaController.Callback>()
+
+    private class TrackedSession(val controller: MediaController, val callback: MediaController.Callback) {
+        var metadata: MediaMetadata? = null
+        var metadataFetchedAtMs: Long = -METADATA_REFRESH_MS
+    }
+
+    // Keyed by token: every getActiveSessions() call returns new MediaController objects, and
+    // MediaController has no equals(), so keying by controller re-registered everything each tick.
+    private val trackedSessions = LinkedHashMap<MediaSession.Token, TrackedSession>()
 
     private val sessionsChangedListener =
         MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
@@ -253,8 +269,12 @@ class YouTubeMediaTracker(
     }
 
     private fun nextTickDelayMs(): Long {
-        val paused = repository.state.value.isPaused(repository.effectiveNowEpochSec())
-        return if (isTrackingActiveSession || paused) ACTIVE_TICK_INTERVAL_MS else IDLE_TICK_INTERVAL_MS
+        if (isTrackingActiveSession) return ACTIVE_TICK_INTERVAL_MS
+        val nowSec = repository.effectiveNowEpochSec()
+        val pausedUntil = repository.state.value.pausedUntilEpochSec ?: return IDLE_TICK_INTERVAL_MS
+        if (nowSec >= pausedUntil) return IDLE_TICK_INTERVAL_MS
+        // Nothing to do while paused except notice the moment it ends
+        return ((pausedUntil - nowSec) * 1000L).coerceIn(ACTIVE_TICK_INTERVAL_MS, IDLE_TICK_INTERVAL_MS)
     }
 
     private fun queryActiveSessions(): List<MediaController> {
@@ -265,15 +285,16 @@ class YouTubeMediaTracker(
     }
 
     private fun syncControllerCallbacks(controllers: List<MediaController>) {
-        val activeSet = controllers.toSet()
-        val toRemove = registeredCallbacks.keys.filter { it !in activeSet }
-        toRemove.forEach { controller ->
-            registeredCallbacks.remove(controller)?.let { cb ->
-                runCatching { controller.unregisterCallback(cb) }
+        val activeTokens = controllers.mapTo(HashSet()) { it.sessionToken }
+        val toRemove = trackedSessions.keys.filter { it !in activeTokens }
+        toRemove.forEach { token ->
+            trackedSessions.remove(token)?.let { tracked ->
+                runCatching { tracked.controller.unregisterCallback(tracked.callback) }
             }
         }
         controllers.forEach { controller ->
-            if (!registeredCallbacks.containsKey(controller)) {
+            val token = controller.sessionToken
+            if (!trackedSessions.containsKey(token)) {
                 val cb = object : MediaController.Callback() {
                     override fun onPlaybackStateChanged(state: PlaybackState?) {
                         handler.post {
@@ -296,6 +317,10 @@ class YouTubeMediaTracker(
                     override fun onMetadataChanged(metadata: MediaMetadata?) {
                         handler.post {
                             if (!running) return@post
+                            trackedSessions[token]?.let {
+                                it.metadata = null
+                                it.metadataFetchedAtMs = -METADATA_REFRESH_MS
+                            }
                             evaluateSnapshot(queryActiveSessions(), deltaSecs = 0L)
                             rescheduleTick(nextTickDelayMs())
                         }
@@ -311,17 +336,31 @@ class YouTubeMediaTracker(
                 }
                 runCatching {
                     controller.registerCallback(cb, handler)
-                    registeredCallbacks[controller] = cb
+                    trackedSessions[token] = TrackedSession(controller, cb)
                 }
             }
         }
     }
 
-    private fun clearControllerCallbacks() {
-        registeredCallbacks.forEach { (controller, cb) ->
-            runCatching { controller.unregisterCallback(cb) }
+    /**
+     * Session metadata carries artwork bitmaps across processes, so fetching it on every one-second
+     * tick is expensive. Reuse it until the session reports a change, with a periodic safety refresh.
+     */
+    private fun metadataOf(controller: MediaController): MediaMetadata? {
+        val tracked = trackedSessions[controller.sessionToken] ?: return controller.metadata
+        val nowMs = SystemClock.elapsedRealtime()
+        if (tracked.metadata == null || nowMs - tracked.metadataFetchedAtMs >= METADATA_REFRESH_MS) {
+            tracked.metadata = controller.metadata
+            tracked.metadataFetchedAtMs = nowMs
         }
-        registeredCallbacks.clear()
+        return tracked.metadata
+    }
+
+    private fun clearControllerCallbacks() {
+        trackedSessions.values.forEach { tracked ->
+            runCatching { tracked.controller.unregisterCallback(tracked.callback) }
+        }
+        trackedSessions.clear()
     }
 
     private fun evaluateSnapshot(controllers: List<MediaController>, deltaSecs: Long) {
@@ -358,7 +397,8 @@ class YouTubeMediaTracker(
         }?.first
 
         val candidates = controllers.mapNotNull { controller ->
-            val meta = controller.metadata
+            if (!YouTubeIdentityParser.mayPlayYouTube(controller.packageName)) return@mapNotNull null
+            val meta = metadataOf(controller)
             val rawTitle = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
                 ?: if (controller.packageName == YOUTUBE_PACKAGE) fgTitleHint else null
@@ -556,7 +596,8 @@ class YouTubeMediaTracker(
         }?.first
 
         val candidates = controllers.mapNotNull { controller ->
-            val meta = controller.metadata
+            if (!YouTubeIdentityParser.mayPlayYouTube(controller.packageName)) return@mapNotNull null
+            val meta = metadataOf(controller)
             val rawTitle = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
                 ?: if (controller.packageName == YOUTUBE_PACKAGE) fgTitleHint else null
@@ -905,6 +946,7 @@ class YouTubeMediaTracker(
         private const val ACTIVE_TICK_INTERVAL_MS = 1_000L
         private const val IDLE_TICK_INTERVAL_MS = 10_000L
         private const val SELF_HEAL_INTERVAL_MS = 10_000L
+        private const val METADATA_REFRESH_MS = 10_000L
         private const val METADATA_SETTLE_DEBOUNCE_MS = 450L
         private const val MAX_PENDING_UNCLASSIFIED_SECS = 15L
         private const val MAX_VERDICT_CACHE = 200

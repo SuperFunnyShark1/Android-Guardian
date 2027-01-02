@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidateSet("", "user", "dev", "release", "debug")]
     [string]$Variant = "",
     [switch]$ForceBuild,
@@ -85,6 +85,9 @@ if ([string]::IsNullOrWhiteSpace($env:JAVA_HOME) -or -not (Test-Path (Join-Path 
         "C:\Program Files\Android\Android Studio\jbr",
         "C:\Program Files\Android\Android Studio\jre"
     )
+    # Android Studio records its real install folder here when it is not in the default location
+    $studioPath = (Get-ItemProperty "HKLM:\SOFTWARE\Android Studio" -ErrorAction SilentlyContinue).Path
+    if ($studioPath) { $jbrCandidates += (Join-Path $studioPath "jbr") }
     foreach ($candidate in $jbrCandidates) {
         if (Test-Path (Join-Path $candidate "bin\java.exe")) {
             $env:JAVA_HOME = $candidate

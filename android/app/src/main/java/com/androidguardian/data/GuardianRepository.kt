@@ -156,6 +156,22 @@ class GuardianRepository private constructor(private val appContext: Context) {
         }
     }
 
+    /** Watch time held in memory but not yet written; guarded by [stateLock]. */
+    private var budgetSavePending = false
+    private var lastStateSaveElapsedMs = 0L
+
+    private fun saveStateLocked(state: GuardianState) {
+        store.save(state)
+        budgetSavePending = false
+        lastStateSaveElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun flushPendingBudget() {
+        synchronized(stateLock) {
+            if (budgetSavePending) saveStateLocked(_state.value)
+        }
+    }
+
     @Volatile
     private var browserHint: BrowserYoutubeHint? = null
 
@@ -236,7 +252,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
                     alarmStateMirrorJson = jsonMirror,
                     postWakeupBlockUntilEpochMs = effectiveLockUntil
                 )
-                store.save(updated)
+                saveStateLocked(updated)
                 _state.value = updated
             }
         }
@@ -498,8 +514,9 @@ class GuardianRepository private constructor(private val appContext: Context) {
     }
 
     fun refreshYoutubeBypassScan(): YouTubeBypassScanResult {
-        val allowed = synchronized(stateLock) { _state.value.allowedBypassPackages.toSet() }
-        val scan = YouTubeAntiBypassDetector.scanDevice(appContext, allowed)
+        val allowed = synchronized(stateLock) { _state.value.allowedBypassPackages }
+        lastScannedAllowed = allowed
+        val scan = YouTubeAntiBypassDetector.scanDevice(appContext, allowed.toSet())
         _youtubeBypassScan.value = scan
         return scan
     }
@@ -532,6 +549,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     fun refreshFromDisk() {
         synchronized(stateLock) {
+            flushPendingBudget()
             _state.value = store.load()
         }
         synchronized(historyLock) {
@@ -681,7 +699,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
                 current.pausedUntilEpochSec != updated.pausedUntilEpochSec ||
                 current.privateDnsFilterMode != updated.privateDnsFilterMode ||
                 current.setupCompleted != updated.setupCompleted
-            store.save(updated)
+            saveStateLocked(updated)
             _state.value = updated
             updated
         }
@@ -721,8 +739,15 @@ class GuardianRepository private constructor(private val appContext: Context) {
             }
             if (lastUpdate != null) {
                 val next = current.copy(youtubeBudgetJson = budgetJson)
-                store.save(next)
                 _state.value = next
+                // This runs every second of counted playback. Signing and rewriting the whole state file
+                // that often is wasteful, so batch it; pausing, stopping or hitting the cap saves at once.
+                budgetSavePending = true
+                if (lastUpdate.status.blockingActive ||
+                    SystemClock.elapsedRealtime() - lastStateSaveElapsedMs >= BUDGET_SAVE_INTERVAL_MS
+                ) {
+                    saveStateLocked(next)
+                }
             }
             return lastUpdate
         }
@@ -747,6 +772,7 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     fun setActivePlayback(playback: ActiveYoutubePlayback?) {
         _activePlayback.value = playback
+        if (playback?.isPlaying != true) flushPendingBudget()
     }
 
     fun setNotificationListenerConnected(connected: Boolean) {
@@ -823,11 +849,13 @@ class GuardianRepository private constructor(private val appContext: Context) {
 
     companion object {
         private const val MAX_EVAL_HISTORY = 50
+        private const val BUDGET_SAVE_INTERVAL_MS = 5_000L
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private const val MAX_RUST_WATCH_CHUNK_SECS = 60L
         private const val EVAL_DEDUP_WINDOW_SECS = 120L
 
         internal fun normalizeEvalTitle(title: String?): String =
-            title?.trim()?.replace(Regex("\\s+"), " ")?.lowercase().orEmpty()
+            title?.trim()?.replace(WHITESPACE_REGEX, " ")?.lowercase().orEmpty()
 
         private fun isRealYoutubeVideoId(id: String): Boolean =
             id.length == 11 && id.all { it.isLetterOrDigit() || it == '_' || it == '-' }

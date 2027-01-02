@@ -20,7 +20,7 @@ if (-not (Test-Path $Adb)) {
 
 # 1. Check / launch emulator detached
 $devices = & $Adb devices 2>&1
-if ($devices -notmatch "emulator-\d+\s+device") {
+if (-not ($devices -match "emulator-\d+\s+device")) {
     if (-not (Test-Path $Emulator)) {
         Write-Warning "emulator.exe not found at $Emulator."
         exit 2

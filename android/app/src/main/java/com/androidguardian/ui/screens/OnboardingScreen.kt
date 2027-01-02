@@ -198,7 +198,7 @@ fun OnboardingScreen(
                 accessibilityAccessGranted -> "Verified — Enabled (Connecting...)"
                 else -> "Action Needed — Service Not Enabled"
             },
-            summary = "Monitors blocked apps, Instagram Reels 40/6h cap, browser YouTube URLs, and (after setup) guards Settings against tampering.",
+            summary = "Monitors blocked apps, Instagram Reels 22/6h cap, browser YouTube URLs, and (after setup) guards Settings against tampering.",
             tutorialSteps = listOf(
                 "Tap 'Open Accessibility Settings' below.",
                 "Select 'Downloaded apps' or 'Installed apps' (on Samsung One UI).",

@@ -16,6 +16,9 @@ import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -86,13 +89,29 @@ class GuardianDnsVpnService : VpnService() {
         val input = FileInputStream(pfd.fileDescriptor)
         val output = FileOutputStream(pfd.fileDescriptor)
         val buffer = ByteArray(4096)
-        val respBuf = ByteArray(1500)
         val upstreamAddr = runCatching { InetAddress.getByName(UPSTREAM_DNS_IP) }.getOrNull()
+        // One slow upstream answer must not hold up every other lookup on the device
+        val forwarders = ThreadPoolExecutor(
+            MAX_PARALLEL_LOOKUPS,
+            MAX_PARALLEL_LOOKUPS,
+            10L,
+            TimeUnit.SECONDS,
+            ArrayBlockingQueue(MAX_QUEUED_LOOKUPS),
+            { r -> Thread(r, "GuardianDnsForwarder").apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardPolicy()
+        ).apply { allowCoreThreadTimeOut(true) }
+
+        fun respond(parsed: ParsedDnsPacket, responseDns: ByteArray) {
+            val ipPacket = DnsPacketParser.buildIpv4UdpResponse(parsed, responseDns)
+            synchronized(output) { runCatching { output.write(ipPacket) } }
+        }
 
         while (running.get()) {
             val readLen = runCatching { input.read(buffer) }.getOrDefault(-1)
             if (readLen <= 0) {
                 if (!running.get()) break
+                // Reads normally block; if the tunnel keeps failing, do not spin a CPU core on it
+                runCatching { Thread.sleep(READ_RETRY_DELAY_MS) }
                 continue
             }
             val parsed = DnsPacketParser.parseIpv4UdpDns(buffer, readLen) ?: continue
@@ -105,26 +124,25 @@ class GuardianDnsVpnService : VpnService() {
                 userDomains = state.blockedDomains,
                 youtubeGuardEnabled = state.youtubeGuardEnabled && !paused,
                 morningFocusLockActive = morningLockActive && !paused
-            )
+            ) || AdultSiteBlocker.evaluateHost(parsed.qname, AdultSiteBlocker.index(this)) != null
 
-            val responseDns = if (blocked) {
-                DnsPacketParser.buildNxdomainDnsPayload(parsed.dnsPayload)
+            if (blocked) {
+                respond(parsed, DnsPacketParser.buildNxdomainDnsPayload(parsed.dnsPayload))
             } else {
-                forwardUpstreamDns(parsed.dnsPayload, upstreamAddr, respBuf)
-                    ?: continue
+                forwarders.execute {
+                    forwardUpstreamDns(parsed.dnsPayload, upstreamAddr)?.let { respond(parsed, it) }
+                }
             }
-
-            val ipPacket = DnsPacketParser.buildIpv4UdpResponse(parsed, responseDns)
-            runCatching { output.write(ipPacket) }
         }
+        forwarders.shutdownNow()
     }
 
     private fun forwardUpstreamDns(
         queryPayload: ByteArray,
-        upstreamAddr: InetAddress?,
-        respBuf: ByteArray
+        upstreamAddr: InetAddress?
     ): ByteArray? {
         val addr = upstreamAddr ?: return null
+        val respBuf = ByteArray(1500)
         return runCatching {
             DatagramSocket().use { socket ->
                 protect(socket)
@@ -150,6 +168,9 @@ class GuardianDnsVpnService : VpnService() {
     companion object {
         private const val TAG = "GuardianDnsVpnService"
         private const val UPSTREAM_DNS_IP = "185.228.168.10" // CleanBrowsing Adult Filter IPv4
+        private const val MAX_PARALLEL_LOOKUPS = 8
+        private const val MAX_QUEUED_LOOKUPS = 256
+        private const val READ_RETRY_DELAY_MS = 100L
         const val ACTION_START = "com.androidguardian.action.START_DNS_VPN"
         const val ACTION_STOP = "com.androidguardian.action.STOP_DNS_VPN"
 

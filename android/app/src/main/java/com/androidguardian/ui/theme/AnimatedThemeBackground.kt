@@ -1,6 +1,6 @@
 package com.androidguardian.ui.theme
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -100,11 +101,14 @@ fun AnimatedThemeBackground(
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
-                if (lastNanos != 0L) {
+                // Cap at ~60 redraws a second: these slow drifts look the same on a 120 Hz screen
+                if (lastNanos == 0L) {
+                    lastNanos = frameNanos
+                } else if (frameNanos - lastNanos >= MIN_REDRAW_INTERVAL_NANOS) {
                     val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                     animSeconds += dt
+                    lastNanos = frameNanos
                 }
-                lastNanos = frameNanos
             }
         }
     }
@@ -186,42 +190,88 @@ fun AnimatedThemeBackground(
 
     val scratchPath = remember { Path() }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val t = animSeconds
-        when (theme) {
-            ResolvedAppTheme.DEFAULT -> drawStarryNight(t, stars)
-            ResolvedAppTheme.CHRISTMAS -> drawChristmasSnowSky(t, snowflakes, scratchPath)
-            ResolvedAppTheme.HALLOWEEN -> drawHalloweenSky(t, bats, embers, scratchPath)
-        }
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                // Rebuilt only when the size or theme changes, not on every frame
+                val glows = staticGlowsFor(theme, size)
+                onDrawBehind {
+                    val t = animSeconds
+                    when (theme) {
+                        ResolvedAppTheme.DEFAULT -> drawStarryNight(t, stars, glows)
+                        ResolvedAppTheme.CHRISTMAS -> drawChristmasSnowSky(t, snowflakes, scratchPath, glows)
+                        ResolvedAppTheme.HALLOWEEN -> drawHalloweenSky(t, bats, embers, scratchPath)
+                    }
+                }
+            }
+    )
+}
+
+private const val MIN_REDRAW_INTERVAL_NANOS = 15_000_000L
+
+private val StarrySkyBrush = Brush.verticalGradient(
+    colors = listOf(Color(0xFF050811), Color(0xFF0A101E), Color(0xFF10192C))
+)
+private val ChristmasSkyBrush = Brush.verticalGradient(
+    colors = listOf(Color(0xFF071E13), Color(0xFF0F3221), Color(0xFF281016))
+)
+private val HalloweenSkyBrush = Brush.verticalGradient(
+    colors = listOf(Color(0xFF0D0714), Color(0xFF160D22), Color(0xFF26122B))
+)
+
+private val ChristmasBulbColors = listOf(
+    Color(0xFFFF4545), // Santa Red
+    Color(0xFFFFD166), // Warm Gold
+    Color(0xFF3CE389), // Garland Emerald
+    Color(0xFF7BE3FF)  // Frost Blue
+)
+
+private class StaticGlow(color: Color, val center: Offset, val radius: Float) {
+    val brush = Brush.radialGradient(
+        colors = listOf(color, Color.Transparent),
+        center = center,
+        radius = radius
+    )
+}
+
+private fun staticGlowsFor(theme: ResolvedAppTheme, size: Size): List<StaticGlow> {
+    if (size.width <= 0f || size.height <= 0f) return emptyList()
+    return when (theme) {
+        // Soft nocturnal nebula glows
+        ResolvedAppTheme.DEFAULT -> listOf(
+            StaticGlow(
+                color = Color(0xFF243B6B).copy(alpha = 0.20f),
+                center = Offset(size.width * 0.22f, size.height * 0.24f),
+                radius = size.width * 0.55f
+            ),
+            StaticGlow(
+                color = Color(0xFF42311A).copy(alpha = 0.14f),
+                center = Offset(size.width * 0.80f, size.height * 0.56f),
+                radius = size.width * 0.45f
+            )
+        )
+        // Warm golden Christmas hearth glow behind center/bottom
+        ResolvedAppTheme.CHRISTMAS -> listOf(
+            StaticGlow(
+                color = Color(0xFFE53935).copy(alpha = 0.14f),
+                center = Offset(size.width * 0.5f, size.height * 0.88f),
+                radius = size.width * 0.72f
+            )
+        )
+        ResolvedAppTheme.HALLOWEEN -> emptyList()
     }
 }
 
-private fun DrawScope.drawStarryNight(t: Float, stars: List<StarSpec>) {
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(Color(0xFF050811), Color(0xFF0A101E), Color(0xFF10192C))
-        )
-    )
+private fun DrawScope.drawGlows(glows: List<StaticGlow>) {
+    for (glow in glows) {
+        drawCircle(brush = glow.brush, center = glow.center, radius = glow.radius)
+    }
+}
 
-    // Soft nocturnal nebula glows
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0xFF243B6B).copy(alpha = 0.20f), Color.Transparent),
-            center = Offset(size.width * 0.22f, size.height * 0.24f),
-            radius = size.width * 0.55f
-        ),
-        center = Offset(size.width * 0.22f, size.height * 0.24f),
-        radius = size.width * 0.55f
-    )
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0xFF42311A).copy(alpha = 0.14f), Color.Transparent),
-            center = Offset(size.width * 0.80f, size.height * 0.56f),
-            radius = size.width * 0.45f
-        ),
-        center = Offset(size.width * 0.80f, size.height * 0.56f),
-        radius = size.width * 0.45f
-    )
+private fun DrawScope.drawStarryNight(t: Float, stars: List<StarSpec>, glows: List<StaticGlow>) {
+    drawRect(brush = StarrySkyBrush)
+    drawGlows(glows)
 
     for (star in stars) {
         val cx = star.xFrac * size.width
@@ -288,24 +338,11 @@ private fun DrawScope.drawStarryNight(t: Float, stars: List<StarSpec>) {
 private fun DrawScope.drawChristmasSnowSky(
     t: Float,
     snowflakes: List<FlakeSpec>,
-    scratchPath: Path
+    scratchPath: Path,
+    glows: List<StaticGlow>
 ) {
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(Color(0xFF071E13), Color(0xFF0F3221), Color(0xFF281016))
-        )
-    )
-
-    // Warm golden Christmas hearth glow behind center/bottom
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0xFFE53935).copy(alpha = 0.14f), Color.Transparent),
-            center = Offset(size.width * 0.5f, size.height * 0.88f),
-            radius = size.width * 0.72f
-        ),
-        center = Offset(size.width * 0.5f, size.height * 0.88f),
-        radius = size.width * 0.72f
-    )
+    drawRect(brush = ChristmasSkyBrush)
+    drawGlows(glows)
 
     // Subtle snow-dusted pine silhouette at the lower horizon
     val horizonY = size.height
@@ -346,19 +383,13 @@ private fun DrawScope.drawChristmasSnowSky(
     )
 
     // 11 twinkling holiday bulbs
-    val bulbColors = listOf(
-        Color(0xFFFF4545), // Santa Red
-        Color(0xFFFFD166), // Warm Gold
-        Color(0xFF3CE389), // Garland Emerald
-        Color(0xFF7BE3FF)  // Frost Blue
-    )
     val bulbCount = 11
     for (b in 0 until bulbCount) {
         val u = (b + 0.5f) / bulbCount.toFloat()
         val bx = u * size.width
         val localArch = (u * arches) % 1f
         val by = wireTopY + 2f * localArch * (1f - localArch) * (wireSagY - wireTopY) + 3.dp.toPx()
-        val bulbColor = bulbColors[b % bulbColors.size]
+        val bulbColor = ChristmasBulbColors[b % ChristmasBulbColors.size]
         val pulse = 0.55f + 0.45f * sin(t * 2.4f + b * 0.9f)
         val glowR = 14.dp.toPx() * (0.85f + 0.25f * pulse)
 
@@ -411,7 +442,8 @@ private fun DrawScope.drawChristmasSnowSky(
                 // Side branches on both halves of each axis
                 val branchDist = r * 0.62f
                 val branchLen = r * 0.34f
-                for (sign in listOf(-1f, 1f)) {
+                for (side in 0..1) {
+                    val sign = if (side == 0) -1f else 1f
                     val bx = cx + dx * branchDist * sign
                     val by = cy + dy * branchDist * sign
                     val b1Theta = theta + (if (sign > 0) 0.58f else PI.toFloat() - 0.58f)
@@ -442,11 +474,7 @@ private fun DrawScope.drawHalloweenSky(
     embers: List<EmberSpec>,
     scratchPath: Path
 ) {
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(Color(0xFF0D0714), Color(0xFF160D22), Color(0xFF26122B))
-        )
-    )
+    drawRect(brush = HalloweenSkyBrush)
 
     // Delicate top-left cobweb filigree
     val webMax = 105.dp.toPx()

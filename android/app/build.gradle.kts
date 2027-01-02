@@ -87,7 +87,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("ogg", "onnx", "webp")
+        noCompress += listOf("ogg", "onnx", "webp", "bin")
     }
 }
 

@@ -393,7 +393,7 @@ fun YoutubeReelsScreen(
             }
         }
 
-        // Fixed Instagram Reels Limit card (hardcoded 40 / 6h)
+        // Fixed Instagram Reels Limit card (hardcoded 22 / 6h)
         val reelsStatus = state.reelsStatusAt(nowEpochSec)
         val reelsProgress = (reelsStatus.used.toFloat() / GuardianStateStore.REELS_HARD_LIMIT.toFloat()).coerceIn(0f, 1f)
         Card(

@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -18,7 +20,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.androidguardian.data.GuardianState
 import com.androidguardian.data.GuardianStateStore
@@ -59,7 +64,7 @@ fun BlocklistScreen(
     state: GuardianState,
     onAddCustomPackage: (String) -> Unit,
     onRequestRemovePackage: (String) -> Unit = {},
-    onAddDomain: (String) -> Unit,
+    onAddDomain: (domain: String, hideForever: Boolean) -> Unit,
     onRequestRemoveDomain: (String) -> Unit = {},
     onAddUrlPath: (String) -> Unit = {},
     onRequestRemoveUrlPath: (String) -> Unit = {},
@@ -69,6 +74,8 @@ fun BlocklistScreen(
     onRequestRemoveInstagramProfile: (String) -> Unit = {}
 ) {
     var domainInput by remember { mutableStateOf("") }
+    var hideDomainForever by remember { mutableStateOf(false) }
+    var confirmHideDomain by remember { mutableStateOf(false) }
     var urlPathInput by remember { mutableStateOf("") }
     var packageInput by remember { mutableStateOf("") }
     var showBlockedApps by rememberSaveable { mutableStateOf(false) }
@@ -262,22 +269,48 @@ fun BlocklistScreen(
                     )
                     Button(
                         onClick = {
-                            onAddDomain(domainInput)
-                            domainInput = ""
+                            if (hideDomainForever) {
+                                confirmHideDomain = true
+                            } else {
+                                onAddDomain(domainInput, false)
+                                domainInput = ""
+                            }
                         },
                         enabled = domainInput.isNotBlank()
                     ) {
                         Text("Add")
                     }
                 }
-                if (state.blockedDomains.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = hideDomainForever,
+                            role = Role.Switch,
+                            onValueChange = { hideDomainForever = it }
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Hide forever", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Stays blocked but never appears in this list",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = hideDomainForever, onCheckedChange = null)
+                }
+                val visibleDomains = state.visibleBlockedDomains
+                if (visibleDomains.isEmpty()) {
                     Text(
                         "No custom domains blocked yet.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    state.blockedDomains.forEach { domain ->
+                    visibleDomains.forEach { domain ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -294,6 +327,32 @@ fun BlocklistScreen(
                     }
                 }
             }
+        }
+
+        if (confirmHideDomain) {
+            AlertDialog(
+                onDismissRequest = { confirmHideDomain = false },
+                title = { Text("Hide this website forever?") },
+                text = {
+                    Text(
+                        "${domainInput.trim()} will stay blocked and won't appear in the list. " +
+                            "You won't be able to unblock it from the app."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onAddDomain(domainInput, true)
+                            domainInput = ""
+                            hideDomainForever = false
+                            confirmHideDomain = false
+                        }
+                    ) { Text("Hide Forever") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmHideDomain = false }) { Text("Cancel") }
+                }
+            )
         }
 
         // Blocked URL Paths Card (hidden baseline paths never displayed here)

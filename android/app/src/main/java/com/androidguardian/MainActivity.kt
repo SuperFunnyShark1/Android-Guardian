@@ -66,6 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.data.GuardianState
 import com.androidguardian.service.AccessibilitySelfHealer
@@ -140,8 +143,8 @@ class MainActivity : ComponentActivity() {
         }
         viewModel.refreshServicePermissions()
         viewModel.refreshAlarmReadiness()
+        // Also re-applies Device Owner enforcement once the scan is done
         viewModel.refreshYoutubeBypassScan()
-        viewModel.syncDeviceOwnerEnforcementAsync()
         if (GuardianRepository.isNotificationListenerEnabled(this)) {
             runCatching {
                 NotificationListenerService.requestRebind(
@@ -475,11 +478,13 @@ private fun GuardianTabContent(
         else -> false
     }
 
-    LaunchedEffect(selectedTab, needsLiveTicker) {
-        nowEpochSec = viewModel.nowEpochSec()
-        nowEpochMs = viewModel.nowEpochMs()
-        if (needsLiveTicker) {
-            while (true) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(selectedTab, needsLiveTicker, lifecycleOwner) {
+        // Stop ticking while the app is in the background
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            nowEpochSec = viewModel.nowEpochSec()
+            nowEpochMs = viewModel.nowEpochMs()
+            while (needsLiveTicker) {
                 delay(1_000L)
                 nowEpochSec = viewModel.nowEpochSec()
                 nowEpochMs = viewModel.nowEpochMs()
@@ -571,7 +576,7 @@ private fun GuardianTabContent(
                     viewModel.startChallenge("remove_package", pkg, "Remove app $pkg")
                     onSelectTab(TAB_CHALLENGE)
                 },
-                onAddDomain = { viewModel.addBlockedDomain(it) },
+                onAddDomain = { domain, hide -> viewModel.addBlockedDomain(domain, hide) },
                 onRequestRemoveDomain = { domain ->
                     viewModel.startChallenge("remove_domain", domain, "Remove domain $domain")
                     onSelectTab(TAB_CHALLENGE)

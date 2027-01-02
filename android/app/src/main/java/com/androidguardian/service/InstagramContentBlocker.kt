@@ -3,6 +3,7 @@ package com.androidguardian.service
 import java.net.URLDecoder
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class InstagramMatchKind {
     SEARCH_KEYWORD,
@@ -32,6 +33,8 @@ object InstagramContentBlocker {
     private val WHITESPACE_SLASH_REGEX = Regex("[\\s/]+")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
+    private const val MAX_CACHED_RULES = 512
+
     private val HIDDEN_DEFAULT_PROFILES = listOf("dominvque")
     private val HIDDEN_DEFAULT_KEYWORDS = listOf("pxp", "dominv", "dominvque")
     private val HIDDEN_PXP_IN_TOKEN_REGEX = Regex("p+x+p+")
@@ -50,7 +53,23 @@ object InstagramContentBlocker {
         "vip", "page", "fans", "fan", "hub", "tv", "hq", "the", "mr", "ms", "miss", "x"
     )
 
+    /** Rules are re-checked against every visible text, so remember their normalised form ("" = invalid). */
+    private val keywordRuleCache = ConcurrentHashMap<String, String>()
+    private val profileRuleCache = ConcurrentHashMap<String, String>()
+
+    private fun cachedRule(cache: ConcurrentHashMap<String, String>, rule: String, normalize: (String) -> String?): String? {
+        cache[rule]?.let { return it.ifEmpty { null } }
+        if (cache.size >= MAX_CACHED_RULES) cache.clear()
+        return normalize(rule).also { cache[rule] = it.orEmpty() }
+    }
+
+    private fun keywordRule(rule: String): String? = cachedRule(keywordRuleCache, rule, ::normalizeKeyword)
+
+    private fun profileRule(rule: String): String? = cachedRule(profileRuleCache, rule, ::normalizeProfileHandle)
+
     fun normalizeBase(raw: String): String {
+        // Unicode folding leaves plain ASCII unchanged, and nearly all on-screen text is ASCII
+        if (raw.all { it.code < 0x80 }) return raw.lowercase(Locale.ROOT)
         val stripped = ZERO_WIDTH_REGEX.replace(raw, "")
         val decomposed = Normalizer.normalize(stripped, Normalizer.Form.NFKD)
         val noMarks = COMBINING_MARKS_REGEX.replace(decomposed, "")
@@ -129,10 +148,11 @@ object InstagramContentBlocker {
         blockedProfiles: List<String>
     ): InstagramBlockMatch? {
         if (queryText.isBlank()) return null
+        val query = PreparedText(queryText)
         if (blockedKeywords.isNotEmpty()) {
             for (rule in blockedKeywords) {
-                val normRule = normalizeKeyword(rule) ?: continue
-                if (matchesNormalizedKeyword(queryText, normRule)) {
+                val normRule = keywordRule(rule) ?: continue
+                if (matchesNormalizedKeyword(query, normRule)) {
                     return InstagramBlockMatch(
                         kind = InstagramMatchKind.SEARCH_KEYWORD,
                         matchedRule = normRule,
@@ -148,7 +168,7 @@ object InstagramContentBlocker {
                 if (part.isNotBlank()) rawCandidates.add(part)
             }
             for (rule in blockedProfiles) {
-                val normProfile = normalizeProfileHandle(rule) ?: continue
+                val normProfile = profileRule(rule) ?: continue
                 if (rawCandidates.any { cand -> matchesNormalizedProfile(cand, normProfile) }) {
                     return InstagramBlockMatch(
                         kind = InstagramMatchKind.SEARCH_PROFILE,
@@ -166,7 +186,7 @@ object InstagramContentBlocker {
                 isHidden = true
             )
         }
-        if (matchesHiddenAccountRule(queryText)) {
+        if (matchesHiddenAccountRule(query)) {
             return InstagramBlockMatch(
                 kind = InstagramMatchKind.SEARCH_KEYWORD,
                 matchedRule = "",
@@ -185,7 +205,7 @@ object InstagramContentBlocker {
     ): InstagramBlockMatch? {
         if (candidateHandles.isNotEmpty() && blockedProfiles.isNotEmpty()) {
             for (rule in blockedProfiles) {
-                val normProfile = normalizeProfileHandle(rule) ?: continue
+                val normProfile = profileRule(rule) ?: continue
                 for (observed in candidateHandles) {
                     if (matchesNormalizedProfile(observed, normProfile)) {
                         return InstagramBlockMatch(
@@ -197,30 +217,32 @@ object InstagramContentBlocker {
                 }
             }
         }
+        val handles = candidateHandles.map { PreparedText(it) }
+        val texts = profileTexts.map { PreparedText(it) }
         if (blockedKeywords.isNotEmpty()) {
             for (rule in blockedKeywords) {
-                val normRule = normalizeKeyword(rule) ?: continue
-                for (observed in candidateHandles) {
+                val normRule = keywordRule(rule) ?: continue
+                for (observed in handles) {
                     if (matchesNormalizedKeyword(observed, normRule)) {
                         return InstagramBlockMatch(
                             kind = InstagramMatchKind.PROFILE_SCREEN,
                             matchedRule = normRule,
-                            observedText = observed.trim()
+                            observedText = observed.raw.trim()
                         )
                     }
                 }
-                for (text in profileTexts) {
+                for (text in texts) {
                     if (matchesNormalizedKeyword(text, normRule)) {
                         return InstagramBlockMatch(
                             kind = InstagramMatchKind.PROFILE_DESCRIPTION,
                             matchedRule = normRule,
-                            observedText = text.trim()
+                            observedText = text.raw.trim()
                         )
                     }
                 }
             }
         }
-        if (candidateHandles.any { matchesHiddenProfileRule(it) || matchesHiddenAccountRule(it) }) {
+        if (handles.any { matchesHiddenProfileRule(it.raw) || matchesHiddenAccountRule(it) }) {
             return InstagramBlockMatch(
                 kind = InstagramMatchKind.PROFILE_SCREEN,
                 matchedRule = "",
@@ -228,7 +250,7 @@ object InstagramContentBlocker {
                 isHidden = true
             )
         }
-        if (profileTexts.any { matchesHiddenAccountRule(it) }) {
+        if (texts.any { matchesHiddenAccountRule(it) }) {
             return InstagramBlockMatch(
                 kind = InstagramMatchKind.PROFILE_DESCRIPTION,
                 matchedRule = "",
@@ -279,7 +301,7 @@ object InstagramContentBlocker {
             if (part.isNotBlank()) candidates.add(part)
         }
         for (hiddenProfile in HIDDEN_DEFAULT_PROFILES) {
-            val normProfile = normalizeProfileHandle(hiddenProfile) ?: continue
+            val normProfile = profileRule(hiddenProfile) ?: continue
             if (candidates.any { cand -> matchesNormalizedProfile(cand, normProfile) }) {
                 return true
             }
@@ -287,12 +309,15 @@ object InstagramContentBlocker {
         return false
     }
 
-    internal fun matchesHiddenAccountRule(rawText: String): Boolean {
-        if (rawText.isBlank()) return false
+    internal fun matchesHiddenAccountRule(rawText: String): Boolean =
+        matchesHiddenAccountRule(PreparedText(rawText))
+
+    private fun matchesHiddenAccountRule(text: PreparedText): Boolean {
+        if (text.raw.isBlank()) return false
         for (kw in HIDDEN_DEFAULT_KEYWORDS) {
-            if (matchesNormalizedKeyword(rawText, kw)) return true
+            if (matchesNormalizedKeyword(text, kw)) return true
         }
-        val base = normalizeBase(rawText)
+        val base = text.base
         if (HIDDEN_PXP_SEPARATED_REGEX.containsMatchIn(base)) return true
         val tokens = NON_ALNUM_REGEX.split(base)
         for (token in tokens) {
@@ -314,7 +339,7 @@ object InstagramContentBlocker {
 
     fun matchesKeyword(inputText: String, rawKeyword: String): Boolean {
         val normRule = normalizeKeyword(rawKeyword) ?: return false
-        return matchesNormalizedKeyword(inputText, normRule)
+        return matchesNormalizedKeyword(PreparedText(inputText), normRule)
     }
 
     fun matchesProfile(observedRaw: String, rawBlockedProfile: String): Boolean {
@@ -322,17 +347,34 @@ object InstagramContentBlocker {
         return matchesNormalizedProfile(observedRaw, normRule)
     }
 
-    private fun matchesNormalizedKeyword(inputText: String, normRule: String): Boolean {
-        if (inputText.isBlank()) return false
-        val base = normalizeBase(inputText)
-        val alphaTokens = NON_ALNUM_REGEX.split(base).filter { it.isNotEmpty() }
-        if (alphaTokens.isEmpty()) return false
+    /** Spellings of one observed token that are compared with a keyword; the last two are leet-folded. */
+    private class TokenVariants(raw: String) {
+        val plain = raw
+        val plainTrimmed = raw.trim { it.isDigit() }
+        val leet = foldLeet(plain)
+        val leetTrimmed = foldLeet(plainTrimmed)
+    }
 
-        val keywordWords = normRule.split(' ').filter { it.isNotEmpty() }
-        if (keywordWords.isEmpty()) return false
+    /** One observed text, normalised and split once however many rules it is checked against. */
+    private class PreparedText(val raw: String) {
+        val base: String by lazy(LazyThreadSafetyMode.NONE) { normalizeBase(raw) }
 
-        if (keywordWords.size == 1) {
-            val target = keywordWords[0]
+        val alphaTokens: List<String> by lazy(LazyThreadSafetyMode.NONE) {
+            if (raw.isBlank()) emptyList() else NON_ALNUM_REGEX.split(base).filter { it.isNotEmpty() }
+        }
+
+        val alphaVariants: List<TokenVariants> by lazy(LazyThreadSafetyMode.NONE) {
+            alphaTokens.map { TokenVariants(it) }
+        }
+
+        val joinedChunkVariants: List<TokenVariants> by lazy(LazyThreadSafetyMode.NONE) {
+            WHITESPACE_SLASH_REGEX.split(base.trim())
+                .map { NON_ALNUM_REGEX.replace(it, "") }
+                .filter { it.length >= 4 }
+                .map { TokenVariants(it) }
+        }
+
+        val singleWordVariants: List<TokenVariants> by lazy(LazyThreadSafetyMode.NONE) {
             val candidates = LinkedHashSet<String>(alphaTokens.size * 2)
             candidates.addAll(alphaTokens)
 
@@ -368,7 +410,20 @@ object InstagramContentBlocker {
                 }
             }
 
-            return candidates.any { cand -> tokenMatchesSingleKeyword(cand, target) }
+            candidates.map { TokenVariants(it) }
+        }
+    }
+
+    private fun matchesNormalizedKeyword(text: PreparedText, normRule: String): Boolean {
+        val alphaTokens = text.alphaVariants
+        if (alphaTokens.isEmpty()) return false
+
+        val keywordWords = normRule.split(' ').filter { it.isNotEmpty() }
+        if (keywordWords.isEmpty()) return false
+
+        if (keywordWords.size == 1) {
+            val target = keywordWords[0]
+            return text.singleWordVariants.any { cand -> tokenMatchesSingleKeyword(cand, target) }
         }
 
         // Multi-word keyword phrase: match contiguous token windows or concatenated single-token form
@@ -389,12 +444,7 @@ object InstagramContentBlocker {
         val joinedRule = keywordWords.joinToString("")
         if (joinedRule.length >= 4) {
             if (alphaTokens.any { tokenMatchesSingleKeyword(it, joinedRule) }) return true
-            for (chunk in WHITESPACE_SLASH_REGEX.split(base.trim())) {
-                val joinedChunk = NON_ALNUM_REGEX.replace(chunk, "")
-                if (joinedChunk.length >= 4 && tokenMatchesSingleKeyword(joinedChunk, joinedRule)) {
-                    return true
-                }
-            }
+            if (text.joinedChunkVariants.any { tokenMatchesSingleKeyword(it, joinedRule) }) return true
         }
         return false
     }
@@ -433,17 +483,17 @@ object InstagramContentBlocker {
             (obsNoEdgeDigits.length >= 2 && matchesHandleAffix(obsNoEdgeDigits, ruleCompact))
     }
 
-    private fun tokenMatchesSingleKeyword(rawToken: String, keyword: String): Boolean {
-        if (rawToken.isEmpty() || keyword.isEmpty()) return false
+    private fun tokenMatchesSingleKeyword(token: TokenVariants, keyword: String): Boolean {
+        if (token.plain.isEmpty() || keyword.isEmpty()) return false
         val leetKeyword = foldLeet(keyword)
 
-        val trimmedDigits = rawToken.trim { it.isDigit() }
-        val leetRaw = foldLeet(rawToken)
-        val leetTrimmed = foldLeet(trimmedDigits)
-
-        val variants = arrayOf(rawToken, trimmedDigits, leetRaw, leetTrimmed)
-        for (idx in variants.indices) {
-            val cand = variants[idx]
+        for (idx in 0..3) {
+            val cand = when (idx) {
+                0 -> token.plain
+                1 -> token.plainTrimmed
+                2 -> token.leet
+                else -> token.leetTrimmed
+            }
             if (cand.isEmpty()) continue
             val target = if (idx >= 2) leetKeyword else keyword
 

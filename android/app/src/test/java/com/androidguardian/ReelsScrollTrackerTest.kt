@@ -19,7 +19,7 @@ class ReelsScrollTrackerTest {
     )
 
     @Test
-    fun debouncesAndEnforcesHard40LimitAcross6HourWindow() {
+    fun debouncesAndEnforcesHard22LimitAcross6HourWindow() {
         val tracker = ReelsScrollTracker(selectors)
         val container = "com.instagram.android:id/clips_viewer_view_pager"
         val startMs = 1_700_000_000_000L
@@ -48,9 +48,9 @@ class ReelsScrollTrackerTest {
             tracker.onScrollEvent("com.instagram.android", container, "user1|desc", startMs + 500L)
         )
 
-        // Watch Reels 2..40 within the 6-hour window
+        // Watch Reels 2..22 within the 6-hour window
         var tMs = startMs + 1_000L
-        for (i in 2..40) {
+        for (i in 2..22) {
             val d = tracker.onScrollEvent("com.instagram.android", container, "user$i|desc", tMs)
             assertEquals(
                 ReelsDecision.Counted(i, GuardianStateStore.REELS_HARD_LIMIT, startMs / 1000L),
@@ -59,10 +59,10 @@ class ReelsScrollTrackerTest {
             tMs += 500L
         }
 
-        // 41st unique Reel in the same 6-hour window exceeds hard limit of 40
-        val exceeded = tracker.onScrollEvent("com.instagram.android", container, "user41|desc", tMs)
+        // 23rd unique Reel in the same 6-hour window exceeds hard limit of 22
+        val exceeded = tracker.onScrollEvent("com.instagram.android", container, "user23|desc", tMs)
         assertTrue(exceeded is ReelsDecision.LimitExceeded)
-        assertEquals(41, tracker.countInWindow)
+        assertEquals(23, tracker.countInWindow)
 
         // After 6 hours (21,600 s), window resets and even a previously seen signature counts as 1
         val afterWindowMs = startMs + (GuardianStateStore.REELS_WINDOW_SECS * 1000L)

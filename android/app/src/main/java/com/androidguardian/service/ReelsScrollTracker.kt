@@ -47,7 +47,7 @@ sealed interface ReelsDecision {
 
 /**
  * Pure JVM testable state machine for Instagram Reels scroll debouncing and
- * unique Reel counting within a fixed 40-Reels / 6-hour rolling window.
+ * unique Reel counting within a fixed 22-Reels / 6-hour rolling window.
  */
 class ReelsScrollTracker(
     private val selectors: ReelsSelectors,
@@ -119,7 +119,7 @@ class ReelsScrollTracker(
  * Pure JVM-testable single-Reel pass for Instagram Reels opened via an external
  * link (e.g., WhatsApp / Messages / browser) or from an Instagram Direct Message.
  *
- * Allows watching the single shared Reel even when the 40/6h Reels cap is reached,
+ * Allows watching the single shared Reel even when the 22/6h Reels cap is reached,
  * and immediately expires the pass if the user swipes to a different Reel, taps
  * the main Reels tab, or leaves the Reels viewer.
  */

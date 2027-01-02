@@ -14,6 +14,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Browser
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -44,6 +46,9 @@ class GuardianAccessibilityService : AccessibilityService() {
     private lateinit var selectors: ReelsSelectors
     private lateinit var reelsTracker: ReelsScrollTracker
     private val sharedReelPass = SharedReelPassPolicy()
+    private val blockedPageExit = BlockedPageExitPolicy()
+    private var lastTypedSearchClearedAtMs = 0L
+    private var lastGoogleAppCheckMs = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val redirectingInstagramHome = AtomicBoolean(false)
     private var closingShieldView: View? = null
@@ -128,12 +133,30 @@ class GuardianAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || !::repository.isInitialized) return
         val pkg = event.packageName?.toString() ?: return
+
+        val isBrowser = pkg in YouTubeAntiBypassDetector.KNOWN_BROWSER_PACKAGES || pkg in EXTRA_WEBVIEW_BROWSERS
+        val isInstaller = pkg in PACKAGE_INSTALLER_PACKAGES
+        val isSettings = pkg == SETTINGS_PACKAGE
+        val isInstagram = pkg == selectors.packageName
+        val isYoutube = pkg == YOUTUBE_PACKAGE
+        val powerGuardActive = repository.isAlarmPowerOffGuardActive()
+
+        if (pkg in SEARCH_APP_PACKAGES && checkAndBlockSearchApp(event, pkg)) return
+
+        // This service sees every app's events. Scroll/content events from apps with no rules are by
+        // far the most frequent, so drop them before reading any clock, lock or state.
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            !isSettings && !isInstagram && !isYoutube && !isBrowser && !isInstaller &&
+            !(powerGuardActive && pkg in SYSTEM_POWER_MENU_PACKAGES)
+        ) {
+            return
+        }
+
         val state = repository.state.value
         val nowMs = System.currentTimeMillis()
         val nowSec = repository.effectiveNowEpochSec()
 
         // Scoped Power-Menu Guard: active ONLY while a Guardian Alarm is ringing or challenged
-        val powerGuardActive = repository.isAlarmPowerOffGuardActive()
         if (powerGuardActive && pkg in SYSTEM_POWER_MENU_PACKAGES) {
             if (checkAndBlockAlarmPowerMenu(event, pkg, nowMs)) return
         }
@@ -141,12 +164,6 @@ class GuardianAccessibilityService : AccessibilityService() {
         val isPaused = state.isPaused(nowSec)
         val morningLockRemMs = if (isPaused) 0L else repository.morningFocusLockRemainingMs()
         val morningLockActive = morningLockRemMs > 0L
-
-        val isBrowser = pkg in YouTubeAntiBypassDetector.KNOWN_BROWSER_PACKAGES || pkg in EXTRA_WEBVIEW_BROWSERS
-        val isInstaller = pkg in PACKAGE_INSTALLER_PACKAGES
-        val isSettings = pkg == SETTINGS_PACKAGE
-        val isInstagram = pkg == selectors.packageName
-        val isYoutube = pkg == YOUTUBE_PACKAGE
 
         if (isInstagram && redirectingInstagramHome.get()) return
 
@@ -196,7 +213,7 @@ class GuardianAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Fast O(1) exit for scrolled/content events on unrelated apps
+        // Only the power-menu guard let an unrelated app get this far
         if (!isSettings && !isInstagram && !isYoutube && !isBrowser && !isInstaller) return
 
         if (morningLockActive && (isInstagram || isYoutube || repository.isPackageBlocked(pkg, nowSec))) {
@@ -216,6 +233,8 @@ class GuardianAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
                 if (isInstagram) {
                     checkAndBlockInstagramContent(event, state, nowMs, immediate = true)
+                } else if (isBrowser) {
+                    inspectBrowserUrl(pkg, state, rootInActiveWindow, nowMs, nowSec, morningLockRemMs)
                 }
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -238,11 +257,13 @@ class GuardianAccessibilityService : AccessibilityService() {
                     if (isInstagramDirectMessageScreen(windowRoot)) {
                         sharedReelPass.onInstagramDirectMessageVisible(nowMs)
                     }
-                    val inReels = isInReelsViewer(windowRoot, event.source)
+                    // Each lookup below is an IPC into Instagram, so share the results within this event.
+                    val rootInReels by lazy(LazyThreadSafetyMode.NONE) { isInReelsViewer(windowRoot, null) }
+                    val inReels = isReelsContainerSource(event.source) || rootInReels
                     if (!inReels) {
                         sharedReelPass.onLeftReelsViewer()
                     }
-                    if (!isPaused && checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec)) return
+                    if (!isPaused && checkAndHandleInstagramReelsLimit(windowRoot, state, nowMs, nowSec, rootInReels)) return
                     if (checkAndBlockInstagramContent(event, state, nowMs, immediate = false)) return
                     if (!isPaused && inReels) {
                         val viewId = event.source?.viewIdResourceName
@@ -424,6 +445,26 @@ class GuardianAccessibilityService : AccessibilityService() {
         return false
     }
 
+    /** Home-screen search bars and the Google app, which search the web without a browser address bar. */
+    private fun checkAndBlockSearchApp(event: AccessibilityEvent, pkg: String): Boolean {
+        val typing = event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+        val words = if (typing) {
+            event.text.joinToString(" ")
+        } else {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (pkg != GOOGLE_APP_PACKAGE || nowMs - lastGoogleAppCheckMs < GOOGLE_APP_CHECK_INTERVAL_MS) return false
+            lastGoogleAppCheckMs = nowMs
+            runCatching {
+                rootInActiveWindow?.findAccessibilityNodeInfosByViewId(GOOGLE_APP_RESULTS_QUERY_ID)
+                    ?.firstOrNull()?.text?.toString()
+            }.getOrNull() ?: return false
+        }
+        if (!InstagramViewerSearchBlocker.isBlockedSearch(words)) return false
+        performGlobalAction(if (typing) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
+        showBlockedToast(BLOCKED_SEARCH_MESSAGE)
+        return true
+    }
+
     private fun inspectBrowserUrl(
         pkg: String,
         state: GuardianState,
@@ -440,7 +481,7 @@ class GuardianAccessibilityService : AccessibilityService() {
         // Fast memoized exit while scrolling an already-verified allowed page
         if (pkg == lastAllowedBrowserPkg &&
             urlText == lastAllowedBrowserUrl &&
-            state === lastAllowedCheckedState &&
+            hasSameBrowserRules(state, lastAllowedCheckedState) &&
             morningLockActive == lastAllowedMorningLockActive &&
             isPaused == lastAllowedPaused
         ) {
@@ -467,45 +508,56 @@ class GuardianAccessibilityService : AccessibilityService() {
                     runCatching { isYtProxyUrl(urlText) }.getOrDefault(false)
                 )
         ) {
-            lastAllowedBrowserUrl = null
-            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            }
+            leaveBlockedPage(pkg, urlLower, nowMs)
             showBlockedToast("Morning Focus Lock — ${formatMorningLockRemaining(morningLockRemMs)} left")
             return
         }
 
         // Block extension management pages during active tamper guard
         if (state.isTamperGuardActive(nowSec) && BLOCKED_BROWSER_INTERNAL_URLS.any { urlLower.startsWith(it) }) {
-            lastAllowedBrowserUrl = null
-            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            }
+            leaveBlockedPage(pkg, urlLower, nowMs)
             showBlockedToast("Browser extensions protected by Android Guardian")
             return
         }
 
         // Layer 5: Immediate block for Invidious / Piped / downloader proxy URLs
         if (state.youtubeGuardEnabled && !isPaused && runCatching { isYtProxyUrl(urlText) }.getOrDefault(false)) {
-            lastAllowedBrowserUrl = null
-            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            }
+            leaveBlockedPage(pkg, urlLower, nowMs)
             showBlockedToast("Blocked YouTube proxy/downloader site")
             return
         }
 
         // Enforce blocked domains, user URL paths, and hidden baseline URL paths
         val candidateHost = extractHostFromUrlText(urlLower)
-        if (candidateHost != null && state.blockedDomains.any { d ->
-                runCatching { domainMatchesRule(candidateHost, d) }.getOrDefault(false)
+        val matchedDomain = candidateHost?.let { host ->
+            state.blockedDomains.firstOrNull { d ->
+                runCatching { domainMatchesRule(host, d) }.getOrDefault(false)
             }
+        }
+        if (matchedDomain != null) {
+            leaveBlockedPage(pkg, urlLower, nowMs)
+            showBlockedToast(
+                if (matchedDomain in state.hiddenDomains) "Site blocked by Android Guardian" else "Blocked domain: $candidateHost"
+            )
+            return
+        }
+
+        // Built-in adult-site rules: always on, like the CleanBrowsing DNS filter they back up
+        if (candidateHost != null &&
+            AdultSiteBlocker.evaluateHost(candidateHost, AdultSiteBlocker.index(this)) != null
         ) {
-            lastAllowedBrowserUrl = null
-            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
+            leaveBlockedPage(pkg, urlLower, nowMs)
+            showBlockedToast("Adult site blocked by Android Guardian")
+            return
+        }
+
+        if (InstagramViewerSearchBlocker.isBlockedSearch(urlText)) {
+            if (InstagramViewerSearchBlocker.searchQueryOf(urlText) != null) {
+                leaveBlockedPage(pkg, urlLower, nowMs)
+            } else {
+                clearTypedSearch(pkg, nowMs)
             }
-            showBlockedToast("Blocked domain: $candidateHost")
+            showBlockedToast(BLOCKED_SEARCH_MESSAGE)
             return
         }
 
@@ -515,10 +567,7 @@ class GuardianAccessibilityService : AccessibilityService() {
             state.blockedUrlPaths + hiddenDefaultUrlPaths
         }
         if (allUrlRules.any { rule -> runCatching { urlMatchesPath(urlText, rule) }.getOrDefault(false) }) {
-            lastAllowedBrowserUrl = null
-            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            }
+            leaveBlockedPage(pkg, urlLower, nowMs)
             showBlockedToast("Blocked URL path")
             return
         }
@@ -529,10 +578,7 @@ class GuardianAccessibilityService : AccessibilityService() {
             blockedKeywords = state.instagramBlockedKeywords
         )
         if (igBrowserHit != null) {
-            lastAllowedBrowserUrl = null
-            if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            }
+            leaveBlockedPage(pkg, urlLower, nowMs)
             showBlockedToast(if (igBrowserHit.isHidden) "Blocked URL" else "Blocked Instagram content")
             return
         }
@@ -558,6 +604,51 @@ class GuardianAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun leaveBlockedPage(pkg: String, urlLower: String, nowMs: Long) {
+        lastAllowedBrowserUrl = null
+        val page = extractHostFromUrlText(urlLower) ?: urlLower
+        when (blockedPageExit.onBlocked(pkg, page, nowMs)) {
+            BlockedPageExit.WAIT -> return
+            BlockedPageExit.REPLACE -> if (openSafeBrowserPage(pkg)) return
+            BlockedPageExit.LEAVE -> Unit
+        }
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+    }
+
+    /** BACK would only close the keyboard while words are still being typed, so open a safe page instead. */
+    private fun clearTypedSearch(pkg: String, nowMs: Long) {
+        lastAllowedBrowserUrl = null
+        if (nowMs - lastTypedSearchClearedAtMs in 0L until BlockedPageExitPolicy.REPLACE_SETTLE_MS) return
+        lastTypedSearchClearedAtMs = nowMs
+        if (!openSafeBrowserPage(pkg)) performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    private fun openSafeBrowserPage(pkg: String): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SAFE_BROWSER_PAGE)).apply {
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Lets browsers reuse one tab for this app instead of adding a tab each time
+            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
+        }
+        return runCatching { startActivity(intent) }
+            .onFailure { Log.w(TAG, "Could not open a safe page in $pkg", it) }
+            .isSuccess
+    }
+
+    /** Budget ticks and Reel counts replace the state object every second without touching any URL rule. */
+    private fun hasSameBrowserRules(a: GuardianState, b: GuardianState?): Boolean =
+        a === b || (
+            b != null &&
+                a.blockedDomains == b.blockedDomains &&
+                a.blockedUrlPaths == b.blockedUrlPaths &&
+                a.instagramBlockedKeywords == b.instagramBlockedKeywords &&
+                a.instagramBlockedProfiles == b.instagramBlockedProfiles &&
+                a.youtubeGuardEnabled == b.youtubeGuardEnabled &&
+                a.setupCompleted == b.setupCompleted
+            )
+
     private fun extractHostFromUrlText(urlLower: String): String? {
         if (urlLower.isEmpty() || urlLower.any { it.isWhitespace() }) return null
         val noScheme = urlLower.substringAfter("://", urlLower)
@@ -567,11 +658,13 @@ class GuardianAccessibilityService : AccessibilityService() {
     }
 
     private fun findBrowserUrlText(pkg: String, root: AccessibilityNodeInfo): String? {
-        val knownUrlBarId = BROWSER_URL_BAR_ID_BY_PACKAGE[pkg]
-        if (knownUrlBarId != null) {
-            val nodes = runCatching { root.findAccessibilityNodeInfosByViewId(knownUrlBarId) }.getOrNull()
-            val text = nodes?.firstOrNull()?.text?.toString()?.trim()
-            if (!text.isNullOrEmpty()) return text
+        // Most other browsers are Chromium builds that keep Chromium's own id
+        val urlBarId = BROWSER_URL_BAR_ID_BY_PACKAGE[pkg] ?: "$pkg:id/url_bar"
+        val nodes = runCatching { root.findAccessibilityNodeInfosByViewId(urlBarId) }.getOrNull()
+        val text = nodes?.firstOrNull()?.text?.toString()?.trim()
+        if (!text.isNullOrEmpty()) return text
+        if (urlBarId.endsWith(MOZILLA_URL_VIEW_SUFFIX)) {
+            findMozillaComposeUrlText(pkg, root)?.let { return it }
         }
         val directText = root.text?.toString()?.trim()
         if (!directText.isNullOrEmpty() && (
@@ -581,6 +674,32 @@ class GuardianAccessibilityService : AccessibilityService() {
                 )
         ) {
             return directText
+        }
+        return null
+    }
+
+    /**
+     * Current Firefox versions draw the toolbar with Compose: the address is the description of a
+     * tagged node ("example.com/page. Search or enter address"), or the focused field while typing.
+     */
+    private fun findMozillaComposeUrlText(pkg: String, root: AccessibilityNodeInfo): String? {
+        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (focused?.viewIdResourceName == MOZILLA_COMPOSE_TYPING_TAG) {
+            return focused.text?.toString()?.trim()?.ifEmpty { null }
+        }
+        val toolbar = runCatching {
+            root.findAccessibilityNodeInfosByViewId("$pkg:id/composable_toolbar")
+        }.getOrNull()?.firstOrNull() ?: return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(toolbar)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_TOOLBAR_NODES) {
+            val node = queue.removeFirst()
+            visited++
+            if (node.viewIdResourceName == MOZILLA_COMPOSE_URL_TAG) {
+                return node.contentDescription?.toString()?.substringBefore(". ")?.trim()?.ifEmpty { null }
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
         }
         return null
     }
@@ -759,14 +878,15 @@ class GuardianAccessibilityService : AccessibilityService() {
         windowRoot: AccessibilityNodeInfo?,
         state: GuardianState,
         nowMs: Long,
-        nowSec: Long
+        nowSec: Long,
+        inReelsViewer: Boolean = isInReelsViewer(windowRoot, null)
     ): Boolean {
         if (windowRoot == null) return false
-        if (!isInReelsViewer(windowRoot, null)) return false
+        if (!inReelsViewer) return false
         val reelsTabSelected = isInstagramReelsTabSelected(windowRoot)
         val currentSig = extractReelSignature(windowRoot)
         // Allow watching a single shared Reel opened via external link (e.g. WhatsApp)
-        // or from an Instagram Direct Message, even when the 40/6h Reels cap is reached.
+        // or from an Instagram Direct Message, even when the 22/6h Reels cap is reached.
         if (sharedReelPass.shouldAllowReelsViewer(reelsTabSelected, currentSig, nowMs)) {
             return false
         }
@@ -801,14 +921,16 @@ class GuardianAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun isReelsContainerSource(source: AccessibilityNodeInfo?): Boolean {
+        val srcId = runCatching { source?.viewIdResourceName }.getOrNull()
+        return source != null && srcId != null && srcId in selectors.containerViewIds && isVisibleOnScreen(source)
+    }
+
     private fun isInReelsViewer(
         windowRoot: AccessibilityNodeInfo?,
         source: AccessibilityNodeInfo?
     ): Boolean {
-        val srcId = runCatching { source?.viewIdResourceName }.getOrNull()
-        if (source != null && srcId != null && srcId in selectors.containerViewIds && isVisibleOnScreen(source)) {
-            return true
-        }
+        if (isReelsContainerSource(source)) return true
         if (windowRoot == null) return false
 
         val screenH = resources.displayMetrics.heightPixels.takeIf { it > 0 } ?: 2400
@@ -1843,6 +1965,22 @@ class GuardianAccessibilityService : AccessibilityService() {
         private const val TAG = "GuardianA11y"
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
         private const val SETTINGS_PACKAGE = "com.android.settings"
+        private const val SAFE_BROWSER_PAGE = "https://www.google.com/"
+        private const val BLOCKED_SEARCH_MESSAGE = "Search blocked by Android Guardian"
+        private const val MOZILLA_URL_VIEW_SUFFIX = ":id/mozac_browser_toolbar_url_view"
+        private const val MOZILLA_COMPOSE_URL_TAG = "ADDRESSBAR_URL_BOX"
+        private const val MOZILLA_COMPOSE_TYPING_TAG = "ADDRESSBAR_SEARCH_BOX"
+        private const val MAX_TOOLBAR_NODES = 40
+        private const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
+        private const val GOOGLE_APP_RESULTS_QUERY_ID = "$GOOGLE_APP_PACKAGE:id/googleapp_srp_search_box_text"
+        private const val GOOGLE_APP_CHECK_INTERVAL_MS = 300L
+
+        private val SEARCH_APP_PACKAGES = setOf(
+            GOOGLE_APP_PACKAGE,
+            "com.google.android.apps.nexuslauncher",
+            "com.sec.android.app.launcher",
+            "com.samsung.android.app.galaxyfinder"
+        )
         private const val YT_TITLE_HINT_THROTTLE_MS = 600L
         private const val INSTAGRAM_INSPECT_THROTTLE_MS = 250L
         private const val INSTAGRAM_REDIRECT_COOLDOWN_MS = 500L
@@ -1999,6 +2137,10 @@ class GuardianAccessibilityService : AccessibilityService() {
             "org.mozilla.firefox_beta" to "org.mozilla.firefox_beta:id/mozac_browser_toolbar_url_view",
             "org.mozilla.fenix" to "org.mozilla.fenix:id/mozac_browser_toolbar_url_view",
             "org.mozilla.focus" to "org.mozilla.focus:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.klar" to "org.mozilla.klar:id/mozac_browser_toolbar_url_view",
+            "us.spotco.fennec_dos" to "us.spotco.fennec_dos:id/mozac_browser_toolbar_url_view",
+            "com.naver.whale" to "com.naver.whale:id/url_bar",
+            "com.ecosia.android" to "com.ecosia.android:id/url_bar",
             "io.github.forkmaintainers.iceraven" to "io.github.forkmaintainers.iceraven:id/mozac_browser_toolbar_url_view"
         )
     }

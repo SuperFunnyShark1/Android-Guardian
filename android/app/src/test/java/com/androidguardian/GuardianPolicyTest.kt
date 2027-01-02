@@ -62,7 +62,7 @@ class GuardianPolicyTest {
     }
 
     @Test
-    fun reelsWindowStatusEnforces40CapAnd6HourReset() {
+    fun reelsWindowStatusEnforces22CapAnd6HourReset() {
         val t0 = 1_700_000_000L
         var state = GuardianState(
             blockedPackages = GuardianStateStore.PERMANENT_BLOCKED_PACKAGES,
@@ -76,16 +76,16 @@ class GuardianPolicyTest {
 
         val initial = state.reelsStatusAt(t0)
         assertEquals(0, initial.used)
-        assertEquals(40, initial.limit)
+        assertEquals(22, initial.limit)
         assertNull(initial.windowStartedAtEpochSec)
         assertFalse(initial.limitReached)
 
-        for (i in 1..40) {
+        for (i in 1..22) {
             state = state.recordReelWatched(t0 + i * 10L)
         }
         val capped = state.reelsStatusAt(t0 + 500L)
-        assertEquals(40, capped.used)
-        assertEquals(40, capped.limit)
+        assertEquals(22, capped.used)
+        assertEquals(22, capped.limit)
         assertEquals(t0 + 10L, capped.windowStartedAtEpochSec)
         assertEquals(t0 + 10L + GuardianStateStore.REELS_WINDOW_SECS, capped.resetsAtEpochSec)
         assertTrue(capped.limitReached)

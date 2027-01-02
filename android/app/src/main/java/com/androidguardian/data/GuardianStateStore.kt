@@ -46,8 +46,22 @@ data class GuardianState(
     val instagramBlockedProfiles: List<String> = emptyList(),
     val defaultRemovablePackagesSeeded: Boolean = true,
     val alarmStateMirrorJson: String? = null,
-    val postWakeupBlockUntilEpochMs: Long? = null
+    val postWakeupBlockUntilEpochMs: Long? = null,
+    /** Entries of [blockedDomains] the user chose to hide forever: still enforced, never listed or removable. */
+    val hiddenDomains: List<String> = emptyList()
 ) {
+    val visibleBlockedDomains: List<String>
+        get() = blockedDomains.filterNot { it in hiddenDomains }
+
+    fun withBlockedDomain(domain: String, hideForever: Boolean): GuardianState = copy(
+        blockedDomains = (blockedDomains + domain).distinct(),
+        hiddenDomains = if (hideForever) (hiddenDomains + domain).distinct() else hiddenDomains
+    )
+
+    fun withoutBlockedDomain(domain: String): GuardianState = copy(
+        blockedDomains = blockedDomains.filterNot { it.equals(domain, ignoreCase = true) && it !in hiddenDomains }
+    )
+
     fun isPaused(nowEpochSec: Long): Boolean =
         pausedUntilEpochSec != null && nowEpochSec < pausedUntilEpochSec
 
@@ -142,6 +156,7 @@ class GuardianStateStore(private val context: Context) {
             val loaded = GuardianState(
                 blockedPackages = enforcedPackages,
                 blockedDomains = obj.optJSONArray("blocked_domains").toStringList(),
+                hiddenDomains = obj.optJSONArray("hidden_domains").toStringList(),
                 blockedUrlPaths = obj.optJSONArray("blocked_url_paths").toStringList(),
                 allowedBypassPackages = obj.optJSONArray("allowed_bypass_packages").toStringList(),
                 youtubeGuardEnabled = obj.optBoolean("youtube_guard_enabled", true),
@@ -186,6 +201,7 @@ class GuardianStateStore(private val context: Context) {
         val payloadObj = JSONObject().apply {
             put("blocked_packages", JSONArray(enforcedState.blockedPackages))
             put("blocked_domains", JSONArray(enforcedState.blockedDomains))
+            put("hidden_domains", JSONArray(enforcedState.hiddenDomains))
             put("blocked_url_paths", JSONArray(enforcedState.blockedUrlPaths))
             put("allowed_bypass_packages", JSONArray(enforcedState.allowedBypassPackages))
             put("youtube_guard_enabled", enforcedState.youtubeGuardEnabled)
@@ -274,7 +290,7 @@ class GuardianStateStore(private val context: Context) {
     }
 
     companion object {
-        const val REELS_HARD_LIMIT = 40
+        const val REELS_HARD_LIMIT = 22
         const val REELS_WINDOW_SECS = 6L * 3600L
 
         val PERMANENT_BLOCKED_PACKAGES: List<String> = listOf(

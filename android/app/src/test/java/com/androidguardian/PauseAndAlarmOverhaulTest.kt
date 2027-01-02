@@ -206,7 +206,7 @@ class PauseAndAlarmOverhaulTest {
             blockedDomains = listOf("example-bad-site.com"),
             blockedUrlPaths = listOf("example.com/restricted"),
             youtubeGuardEnabled = true,
-            reelsWatchedInWindow = 40,
+            reelsWatchedInWindow = 22,
             reelsWindowStartedAtEpochSec = now - 100L,
             pausedUntilEpochSec = now + 900L,
             youtubeBudgetJson = "{}",
