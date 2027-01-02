@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -300,7 +301,15 @@ fun BlocklistScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(checked = hideDomainForever, onCheckedChange = null)
+                    Switch(
+                        checked = hideDomainForever,
+                        onCheckedChange = null,
+                        // The theme outline is too dark to see on this card when the switch is off
+                        colors = SwitchDefaults.colors(
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
                 }
                 val visibleDomains = state.visibleBlockedDomains
                 if (visibleDomains.isEmpty()) {
