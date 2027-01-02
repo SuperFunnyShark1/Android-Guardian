@@ -484,10 +484,12 @@ private fun GuardianTabContent(
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             nowEpochSec = viewModel.nowEpochSec()
             nowEpochMs = viewModel.nowEpochMs()
+            viewModel.checkChallengeExpiry()
             while (needsLiveTicker) {
                 delay(1_000L)
                 nowEpochSec = viewModel.nowEpochSec()
                 nowEpochMs = viewModel.nowEpochMs()
+                viewModel.checkChallengeExpiry()
             }
         }
     }

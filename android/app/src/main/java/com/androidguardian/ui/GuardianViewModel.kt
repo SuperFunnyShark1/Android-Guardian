@@ -25,6 +25,7 @@ import com.androidguardian.alarm.sleep.WatchStatus
 import com.androidguardian.alarm.sleep.WearCompanionClient
 import com.androidguardian.alarm.sleep.WearCompanionStore
 import com.androidguardian.wear.contract.WearSleepProxyState
+import com.androidguardian.challenge.ChallengeSessionExpiry
 import com.androidguardian.challenge.ExternalProof
 import com.androidguardian.challenge.HmacStubExternalProofVerifier
 import com.androidguardian.challenge.ProofVerificationResult
@@ -108,7 +109,8 @@ data class ActiveChallengeState(
     val lastFeedback: String? = null,
     val lastWordDiffJson: String? = null,
     val notice: String? = null,
-    val expiresAtEpochSec: Long
+    val expiresAtEpochSec: Long,
+    val endsByInactivity: Boolean
 )
 
 data class PhotoFirstChallengeState(
@@ -1038,10 +1040,12 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     fun checkChallengeExpiry() {
         val active = _challenge.value ?: return
         if (nowEpochSec() >= active.expiresAtEpochSec) {
-            challengeArtworkJob?.cancel()
-            _challenge.value = null
-            _challengeArtwork.value = null
-            _bannerMessage.value = "Challenge expired after 5 minutes of inactivity."
+            cancelChallenge()
+            _bannerMessage.value = if (active.endsByInactivity) {
+                ChallengeSessionExpiry.INACTIVITY_MESSAGE
+            } else {
+                ChallengeSessionExpiry.OVERALL_CAP_MESSAGE
+            }
         }
     }
 
@@ -1076,7 +1080,13 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }.onFailure {
-            _challenge.value = active.copy(lastFeedback = it.message ?: "Step rejected")
+            val endedMessage = ChallengeSessionExpiry.sessionEndedMessage(it.message)
+            if (endedMessage != null) {
+                cancelChallenge()
+                _bannerMessage.value = endedMessage
+            } else {
+                _challenge.value = active.copy(lastFeedback = it.message ?: "Step rejected")
+            }
         }
     }
 
@@ -1185,6 +1195,13 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             else -> catRaw
         }
         val explanation = q.optString("explanation").ifBlank { quoteExplanations[qId].orEmpty() }
+        val now = nowEpochSec()
+        val overallCap = obj.optLong("expires_at", now + inactivityTimeoutSecs)
+        val deadline = ChallengeSessionExpiry.deadlineEpochSec(
+            expiresAt = overallCap,
+            lastProgressAt = obj.optLong("last_progress_at", now),
+            inactivityTimeoutSecs = inactivityTimeoutSecs
+        )
         return ActiveChallengeState(
             sessionId = obj.getString("session_id"),
             actionLabel = label,
@@ -1211,7 +1228,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
             micSkipApplied = obj.optBoolean("mic_skip_penalty_applied", false),
             lastWordDiffJson = lastWordDiffJson,
             notice = obj.optString("notice").takeIf { it.isNotBlank() },
-            expiresAtEpochSec = obj.optLong("expires_at", nowEpochSec() + inactivityTimeoutSecs)
+            expiresAtEpochSec = deadline,
+            endsByInactivity = deadline < overallCap
         )
     }
 }

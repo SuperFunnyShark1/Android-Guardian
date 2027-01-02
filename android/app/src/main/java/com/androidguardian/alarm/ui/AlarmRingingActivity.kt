@@ -114,6 +114,7 @@ import com.androidguardian.alarm.model.AlarmType
 import com.androidguardian.alarm.model.GuardianAlarm
 import com.androidguardian.alarm.model.SimonSaysConfig
 import com.androidguardian.alarm.service.AlarmRingingService
+import com.androidguardian.challenge.ChallengeSessionExpiry
 import com.androidguardian.challenge.InAppSpeechController
 import com.androidguardian.data.GuardianRepository
 import com.androidguardian.ui.components.MobileClipPhotoChallengeView
@@ -1345,6 +1346,16 @@ private fun AlarmQuoteFallbackChallengeView(
         )
     }
 
+    fun startSession(feedback: String? = null): Result<Unit> = runCatching {
+        val raw = challengeStartExactQuoteSessionJson(
+            actionKind = "alarm_photo_skip",
+            targetValue = "",
+            quoteCount = quoteCount.toUInt(),
+            nowSecs = (System.currentTimeMillis() / 1000L).coerceAtLeast(1L).toULong()
+        )
+        quoteState = parseEmbeddedSession(raw, feedback)
+    }
+
     fun submitJson(submissionJson: String) {
         val cur = quoteState ?: return
         onInteraction()
@@ -1360,7 +1371,14 @@ private fun AlarmQuoteFallbackChallengeView(
                 }
             }
         }.onFailure { err ->
-            quoteState = cur.copy(feedback = err.message ?: "Step rejected")
+            // The alarm is still ringing-locked, so replace a dead session instead of stranding the user on it
+            if (ChallengeSessionExpiry.sessionEndedMessage(err.message) != null) {
+                startSession(feedback = ChallengeSessionExpiry.RESTARTED_MESSAGE).onFailure { restartErr ->
+                    quoteState = cur.copy(feedback = restartErr.message ?: "Could not restart the challenge")
+                }
+            } else {
+                quoteState = cur.copy(feedback = err.message ?: "Step rejected")
+            }
         }
     }
 
@@ -1428,17 +1446,7 @@ private fun AlarmQuoteFallbackChallengeView(
     }
 
     LaunchedEffect(key, quoteCount) {
-        val nowSecs = (System.currentTimeMillis() / 1000L).coerceAtLeast(1L).toULong()
-        runCatching {
-            challengeStartExactQuoteSessionJson(
-                actionKind = "alarm_photo_skip",
-                targetValue = "",
-                quoteCount = quoteCount.toUInt(),
-                nowSecs = nowSecs
-            )
-        }.onSuccess { raw ->
-            quoteState = parseEmbeddedSession(raw)
-        }.onFailure { err ->
+        startSession().onFailure { err ->
             initError = err.message ?: "Failed to initialize quote fallback session"
         }
     }
